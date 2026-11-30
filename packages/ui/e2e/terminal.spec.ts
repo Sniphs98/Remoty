@@ -19,7 +19,7 @@ const HOSTS = [
 
 async function boot(
   page: Page,
-  opts: { webOneDefaultPath?: string; webOneStartupCommand?: string; gpu?: boolean; engine?: 'xterm' | 'ghostty' } = {}
+  opts: { webOneDefaultPath?: string; webOneStartupCommand?: string; gpu?: boolean; engine?: 'xterm' | 'ghostty' | 'unset' } = {}
 ): Promise<void> {
   await page.context().addInitScript(
     ({ hosts, webOneDefaultPath, webOneStartupCommand, gpu, engine }) => {
@@ -27,7 +27,9 @@ async function boot(
       // These tests read terminal text back from xterm's DOM renderer; with GPU
       // rendering on, it is drawn into a canvas instead.
       localStorage.setItem('remoty-terminal-gpu', String(gpu));
-      localStorage.setItem('remoty-terminal-engine', engine ?? 'xterm');
+      // Most tests read xterm's DOM, so they pin xterm; 'unset' leaves the app's default.
+      if (engine === 'unset') localStorage.removeItem('remoty-terminal-engine');
+      else localStorage.setItem('remoty-terminal-engine', engine ?? 'xterm');
       const seededHosts = hosts.map((h) =>
         h.name === 'web-1'
           ? {
@@ -465,7 +467,14 @@ test('with GPU acceleration on, the terminal draws through WebGL', async ({ page
     .toBe(true);
 });
 
-// The experimental Ghostty engine (ghostty-web) draws into a canvas of its own, so these
+test('a new terminal opens on Ghostty when no engine was chosen', async ({ page }) => {
+  await boot(page, { engine: 'unset' });
+  await page.getByTitle('sh on web-1').click();
+  await expect(page.locator('.terminal-host canvas')).toBeVisible();
+  await expect(page.locator('.xterm')).toHaveCount(0);
+});
+
+// The Ghostty engine (ghostty-web) draws into a canvas of its own, so these
 // assert on what reaches the pty and on the shape of the page rather than on rendered text.
 test('with the Ghostty engine picked, a terminal opens on Ghostty and round-trips input', async ({ page }) => {
   await boot(page, { engine: 'ghostty' });

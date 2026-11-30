@@ -122,5 +122,6 @@ function parseEngine(raw: unknown): TerminalEngineId | undefined {
 }
 
 /** Which library emulates new terminals (see `screens/terminalEngine.ts`). Defaults to
- *  xterm.js; Ghostty is experimental. Open tabs keep the engine they started with. */
-export const terminalEngine = createPref<TerminalEngineId>(ENGINE_LOCAL_KEY, ENGINE_STORE_KEY, parseEngine, 'xterm');
+ *  Ghostty; xterm.js stays available, e.g. for WebGL drawing. A choice someone already
+ *  saved is kept. Open tabs keep the engine they started with. */
+export const terminalEngine = createPref<TerminalEngineId>(ENGINE_LOCAL_KEY, ENGINE_STORE_KEY, parseEngine, 'ghostty');

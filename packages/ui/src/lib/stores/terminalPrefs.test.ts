@@ -88,3 +88,34 @@ describe('terminalCopyOnSelect', () => {
     expect(get(terminalCopyOnSelect)).toBe(false);
   });
 });
+
+describe('terminalEngine', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    backend.get.mockReset();
+    backend.set.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('defaults to Ghostty', async () => {
+    const { terminalEngine } = await fresh();
+    expect(get(terminalEngine)).toBe('ghostty');
+  });
+
+  it('keeps xterm.js for someone who already picked it', async () => {
+    localStorage.setItem('remoty-terminal-engine', 'xterm');
+    const { terminalEngine } = await fresh();
+    expect(get(terminalEngine)).toBe('xterm');
+
+    backend.get.mockResolvedValue('xterm');
+    localStorage.clear();
+    const reloaded = await fresh();
+    await reloaded.terminalEngine.hydrate();
+    expect(get(reloaded.terminalEngine)).toBe('xterm');
+  });
+
+  it('falls back to Ghostty for an unknown stored value', async () => {
+    localStorage.setItem('remoty-terminal-engine', 'kitty');
+    const { terminalEngine } = await fresh();
+    expect(get(terminalEngine)).toBe('ghostty');
+  });
+});
