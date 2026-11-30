@@ -9,9 +9,9 @@ const HOSTS = [{ name: 'web-1', hostname: 'web-1.example.com', user: 'deploy', p
 
 type Win = Window & { __aiReports: unknown[]; __aiSends: unknown[] };
 
-async function boot(page: Page, opts: { risk?: string } = {}): Promise<void> {
+async function boot(page: Page, opts: { risk?: string; answer?: string } = {}): Promise<void> {
   await page.context().addInitScript(
-    ({ hosts, risk }) => {
+    ({ hosts, risk, answer }) => {
       const win = window as unknown as Record<string, unknown>;
       localStorage.setItem('remoty-terminal-gpu', 'false');
       const listeners: Record<string, Array<(payload: unknown) => void>> = {};
@@ -92,12 +92,11 @@ async function boot(page: Page, opts: { risk?: string } = {}): Promise<void> {
                 ai({ type: 'entry', problemId: 'p1', entry: { id: 'u1', problemId: 'p1', seq: 1, createdAt: now, kind: 'user', text: 'nginx does not start' }, commands: [] });
                 ai({ type: 'problem', problem });
                 ai({ type: 'turnStart', problemId: 'p1' });
-                ai({ type: 'text', problemId: 'p1', delta: 'Let us look at ' });
-                ai({ type: 'text', problemId: 'p1', delta: 'the service first.' });
+                ai({ type: 'text', problemId: 'p1', delta: answer });
                 ai({
                   type: 'entry',
                   problemId: 'p1',
-                  entry: { id: 'a1', problemId: 'p1', seq: 2, createdAt: now, kind: 'assistant', text: 'Let us look at the service first.', provider: 'anthropic', model: 'm' },
+                  entry: { id: 'a1', problemId: 'p1', seq: 2, createdAt: now, kind: 'assistant', text: answer, provider: 'anthropic', model: 'm' },
                   commands: [command]
                 });
                 ai({ type: 'turnEnd', problemId: 'p1' });
@@ -135,7 +134,7 @@ async function boot(page: Page, opts: { risk?: string } = {}): Promise<void> {
         getPathForFile: () => ''
       };
     },
-    { hosts: HOSTS, risk: opts.risk ?? 'safe' }
+    { hosts: HOSTS, risk: opts.risk ?? 'safe', answer: opts.answer ?? 'Let us look at the service first.' }
   );
   await page.goto('/');
   await page.getByTitle('sh on web-1').click();
@@ -165,6 +164,44 @@ test('ask the AI, run its command with one click, and its output goes back witho
   expect(reports).toEqual([
     ['p1', 'c1', { state: 'ran', output: '● nginx.service - A high performance web server\n   Active: failed (Result: exit-code)' }]
   ]);
+});
+
+test('hovering an answer shows copy buttons, for a code block and for the whole answer', async ({ page }) => {
+  const answer = 'Check the config first:\n```bash\nnginx -t\nsudo systemctl restart nginx\n```\nThen look at the log.';
+  await page.context().addInitScript(() => {
+    const copies: string[] = [];
+    (window as unknown as { __copies: string[] }).__copies = copies;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: (t: string) => (copies.push(t), Promise.resolve()), readText: () => Promise.resolve('') }
+    });
+  });
+  await boot(page, { answer });
+  await page.getByRole('button', { name: 'Open the AI helper' }).click();
+  const panel = page.getByTestId('ai-panel');
+  await panel.getByPlaceholder('Describe the problem…').fill('nginx does not start');
+  await page.keyboard.press('Enter');
+
+  const block = panel.locator('pre', { hasText: 'nginx -t' });
+  await expect(block).toBeVisible();
+  const copyCode = panel.getByRole('button', { name: 'Copy code' });
+  const copyAnswer = panel.getByRole('button', { name: 'Copy answer' });
+  // Hidden until the pointer is over them, as in ChatGPT.
+  await page.mouse.move(0, 0);
+  await expect(copyCode).toHaveCSS('opacity', '0');
+  await expect(copyAnswer).toHaveCSS('opacity', '0');
+
+  await block.hover();
+  await expect(copyCode).toHaveCSS('opacity', '1');
+  await copyCode.click();
+  await expect(panel.getByRole('button', { name: 'Copied' })).toBeVisible();
+
+  await panel.getByText('Then look at the log.').hover();
+  await expect(copyAnswer).toHaveCSS('opacity', '1');
+  await copyAnswer.click();
+
+  const copies = await page.evaluate(() => (window as unknown as { __copies: string[] }).__copies);
+  expect(copies).toEqual(['nginx -t\nsudo systemctl restart nginx', answer]);
 });
 
 test('a dangerous command needs a second click', async ({ page }) => {
