@@ -221,6 +221,9 @@ export class GhosttyTerminalAdapter implements EngineTerminal {
 
   open(parent: HTMLElement): void {
     this.inner.open(parent);
+    // ghostty-web makes `parent` contenteditable to take keys, so the browser draws its own
+    // blinking caret at the top-left, next to the terminal cursor on the canvas. Hide it.
+    parent.style.caretColor = 'transparent';
   }
 
   write(data: Uint8Array | string, callback?: () => void): void {
