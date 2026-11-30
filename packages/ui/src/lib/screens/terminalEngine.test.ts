@@ -97,11 +97,17 @@ class FakeGhostty implements GhosttyLike {
 function setup(rows = 4, maxLines = Infinity) {
   const fake = new FakeGhostty(rows, maxLines);
   const term = new GhosttyTerminalAdapter(fake);
-  term.open({} as HTMLElement);
-  return { fake, term };
+  const parent = { style: {} } as HTMLElement;
+  term.open(parent);
+  return { fake, term, parent };
 }
 
 describe('GhosttyTerminalAdapter', () => {
+  it('hides the browser caret of the contenteditable host, leaving only the terminal cursor', () => {
+    const { parent } = setup();
+    expect(parent.style.caretColor).toBe('transparent');
+  });
+
   it('reports xterm-style absolute geometry once output scrolls into the scrollback', () => {
     const { term } = setup(4);
     term.write('a\nb\nc\nd\ne\nf');
