@@ -165,7 +165,12 @@ exit 0
       ['zsh-users/zsh-syntax-highlighting', await tarball('sh', { 'zsh-syntax-highlighting.zsh': '# sh\n' }, 'zsh-syntax-highlighting-def')],
       [
         'zsh-5.8-linux-x86_64',
-        await tarball('zsh', { 'bin/zsh': fakeZsh, 'share/zsh/5.8/scripts/relocate': '#!/bin/sh\nexit 0\n' })
+        await tarball('zsh', {
+          'bin/zsh': fakeZsh,
+          'share/zsh/5.8/scripts/relocate': '#!/bin/sh\nexit 0\n',
+          // zsh-bin ships its terminfo dirs with a `.zsh-bin` suffix; ncurses looks them up as `78/`.
+          'share/terminfo/78.zsh-bin/xterm-256color': 'ti\n'
+        })
       ]
     ]);
   });
@@ -189,6 +194,8 @@ exit 0
     expect(result.bundledZsh).toBe(true);
     expect(result.zshPath).toBe(join(home, '.zsh', 'zsh-bin', 'bin', 'zsh'));
     expect(result.zshVersion).toBe('5.8');
+    expect(existsSync(join(home, '.zsh', 'zsh-bin', 'share', 'terminfo', '78', 'xterm-256color'))).toBe(true);
+    expect(existsSync(join(home, '.zsh', 'zsh-bin', 'share', 'terminfo', '78.zsh-bin'))).toBe(false);
     expect(result.shell).toBe('unchanged');
     expect(result.plugins).toEqual(['zsh-autosuggestions', 'zsh-syntax-highlighting']);
     expect(result.homeFiles).toEqual(['.config/demo/it.conf']);

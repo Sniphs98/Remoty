@@ -117,6 +117,9 @@ ${
     ? `rm -rf "$Z/zsh-bin.new"
 mkdir -p "$Z/zsh-bin.new"
 tar -xzf "$S/zsh.tar.gz" -C "$Z/zsh-bin.new"
+for d in "$Z/zsh-bin.new/share/terminfo"/*.zsh-bin; do
+  if [ -d "$d" ]; then mv "$d" "\${d%.zsh-bin}"; fi
+done
 rm -rf "$Z/zsh-bin"
 mv "$Z/zsh-bin.new" "$Z/zsh-bin"
 sh "$Z/zsh-bin/share/zsh/${ZSH_BIN_VERSION}/scripts/relocate"
