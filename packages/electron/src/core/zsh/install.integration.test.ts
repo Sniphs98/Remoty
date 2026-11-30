@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SshSession } from '../ssh/session.js';
 import { testTargetHost } from '../../testSupport/sshTestTarget.js';
 import { installZsh } from './install.js';
-import { saveZshProfile } from './profile.js';
+import { DEFAULT_PROFILE, saveZshProfile } from './profile.js';
 
 /** A terminal tab as the app opens one: a pty, `xterm-256color`, the login shell. */
 async function openTerminal(session: SshSession) {
@@ -60,7 +60,8 @@ describe('installZsh against the test target', () => {
       {
         zshrc: 'PROMPT="%F{cyan}it>%f "\nsource ~/.zsh/plugins.zsh\n',
         plugins: 'zsh-users/zsh-autosuggestions\nzsh-users/zsh-syntax-highlighting\n',
-        theme: ''
+        theme: '',
+        prompt: 'none'
       },
       profileDir
     );
@@ -109,4 +110,77 @@ describe('installZsh against the test target', () => {
       term.close();
     }
   }, 30_000);
+
+  describe('with the default profile', () => {
+    beforeAll(async () => {
+      // The default plugins and key bindings, with a prompt the test can wait for.
+      await saveZshProfile({ ...DEFAULT_PROFILE, prompt: 'none', zshrc: `${DEFAULT_PROFILE.zshrc}\nPROMPT='it> '\n` }, profileDir);
+      await installZsh(session, { setDefaultShell: false, profileDir }, () => undefined);
+    }, 120_000);
+
+    it('Up finds an earlier command from text in the middle of it, as fish does', async () => {
+      const term = await openTerminal(session);
+      try {
+        await term.waitFor(/it> /);
+        term.type('echo alpha-$((40+2))\r');
+        await term.waitFor(/alpha-42\r\n[\s\S]*it> /);
+        term.type('echo beta\r');
+        await term.waitFor(/beta\r\n[\s\S]*it> /);
+        // "ha-" sits in the middle of the first command only; Up must bring that one back.
+        const before = term.output.length;
+        term.type('ha-');
+        await new Promise((r) => setTimeout(r, 300));
+        term.type('\x1b[A');
+        await new Promise((r) => setTimeout(r, 300));
+        term.type('\r');
+        // The command ran again: its output, not just its echo, shows up after the search.
+        await term.waitFor(/alpha-42\r\n[\s\S]*alpha-42\r\n/);
+        expect(term.output.slice(before)).toMatch(/alpha-42\r\n/);
+      } finally {
+        term.close();
+      }
+    }, 30_000);
+
+    it('z jumps to a folder visited before', async () => {
+      const term = await openTerminal(session);
+      try {
+        await term.waitFor(/it> /);
+        // zsh-z records the folder a prompt is shown in, so each step gets its own line.
+        term.type('mkdir -p ~/zit/deep/target-folder && cd ~/zit/deep/target-folder\r');
+        await term.waitFor(/target-folder[\s\S]*it> /);
+        term.type('cd ~\r');
+        await new Promise((r) => setTimeout(r, 300));
+        term.type('z target; print -r -- "PWD=$PWD"\r');
+        await term.waitFor(/PWD=\/\S*target-folder/);
+      } finally {
+        term.type('rm -rf ~/zit ~/.z\r');
+        term.close();
+      }
+    }, 30_000);
+  });
+
+  describe('with the standard prompt style', () => {
+    beforeAll(async () => {
+      await saveZshProfile({ ...DEFAULT_PROFILE, prompt: 'standard' }, profileDir);
+      await installZsh(session, { setDefaultShell: false, profileDir }, () => undefined);
+    }, 180_000);
+
+    it('a terminal tab shows the powerlevel10k prompt, without its setup wizard', async () => {
+      const term = await openTerminal(session);
+      try {
+        // The lean style's prompt character, on the same line as the path (one-line prompt).
+        const first = await term.waitFor(/❯/, 30_000);
+        const promptLine = first.split('\n').find((l) => l.includes('❯')) ?? '';
+        expect(promptLine).toContain('~');
+        term.type('print -r -- "P10K=${+functions[p10k]}:$POWERLEVEL9K_MODE:END"\r');
+        const printed = /P10K=([0-9]+):([a-z0-9-]+):END/;
+        const [, loaded, mode] = printed.exec(await term.waitFor(printed)) ?? [];
+        expect(loaded).toBe('1');
+        expect(mode).toMatch(/^nerdfont/);
+        expect(term.output).not.toMatch(/configuration wizard/i);
+      } finally {
+        term.close();
+      }
+    }, 60_000);
+  });
 });

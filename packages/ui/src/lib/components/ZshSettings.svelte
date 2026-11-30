@@ -2,12 +2,14 @@
   import { onMount } from 'svelte';
   import { Icon } from '$lib/theme';
   import type { ZshProfileInputDto } from '$lib/bindings';
-  import { zshProfileLoad, zshProfileOpenFolder, zshProfileSave } from '$lib/ipc/commands';
+  import { zshProfileLoad, zshProfileOpenFolder, zshProfileSave, zshPromptAdd, zshPromptRemove } from '$lib/ipc/commands';
 
   let loaded = $state(false);
   let zshrc = $state('');
   let plugins = $state('');
   let theme = $state('');
+  let prompt = $state('standard');
+  let customPrompts = $state<string[]>([]);
   let folder = $state('');
   let homeFiles = $state<string[]>([]);
   let defaults = $state<ZshProfileInputDto | null>(null);
@@ -22,6 +24,8 @@
       zshrc = p.zshrc;
       plugins = p.plugins;
       theme = p.theme;
+      prompt = p.prompt;
+      customPrompts = p.customPrompts;
       folder = p.folder;
       homeFiles = p.homeFiles;
       defaults = p.defaults;
@@ -37,7 +41,7 @@
     saving = true;
     status = { kind: 'idle' };
     try {
-      await zshProfileSave({ zshrc, plugins, theme });
+      await zshProfileSave({ zshrc, plugins, theme, prompt });
       status = { kind: 'ok', text: 'Saved. The next install on a server uses it.' };
     } catch (e) {
       status = { kind: 'error', text: message(e) };
@@ -51,8 +55,34 @@
     zshrc = defaults.zshrc;
     plugins = defaults.plugins;
     theme = defaults.theme;
+    prompt = defaults.prompt;
     status = { kind: 'idle' };
   }
+
+  // Added presets are kept right away; the choice of style is saved with Save.
+  async function addPrompt(): Promise<void> {
+    try {
+      const name = await zshPromptAdd();
+      if (name === null) return;
+      customPrompts = [...new Set([...customPrompts, name])].sort();
+      prompt = `custom:${name}`;
+      status = { kind: 'ok', text: `Added "${name}". Save to use it for the next install.` };
+    } catch (e) {
+      status = { kind: 'error', text: message(e) };
+    }
+  }
+
+  async function removePrompt(name: string): Promise<void> {
+    try {
+      await zshPromptRemove(name);
+      customPrompts = customPrompts.filter((n) => n !== name);
+      if (prompt === `custom:${name}`) prompt = 'standard';
+    } catch (e) {
+      status = { kind: 'error', text: message(e) };
+    }
+  }
+
+  const presetActive = $derived(prompt !== 'none');
 
   async function openFolder(): Promise<void> {
     try {
@@ -77,6 +107,47 @@
   </p>
 
   <div class="space-y-4">
+    <fieldset class="space-y-1.5 text-xs text-muted" aria-describedby="zsh-prompt-hint">
+      <legend class="mb-1 font-medium">Prompt style</legend>
+      <label class="flex items-center gap-2 text-sm text-fg">
+        <input type="radio" name="zsh-prompt" value="standard" bind:group={prompt} class="accent-accent" />
+        Remoty standard <span class="text-xs text-faint">powerlevel10k, the same on every server</span>
+      </label>
+      {#each customPrompts as name (name)}
+        <div class="flex items-center gap-2">
+          <label class="flex items-center gap-2 text-sm text-fg">
+            <input type="radio" name="zsh-prompt" value={`custom:${name}`} bind:group={prompt} class="accent-accent" />
+            <span class="font-mono">{name}</span>
+          </label>
+          <button
+            type="button"
+            class="text-xs text-muted underline decoration-dotted hover:text-fg"
+            aria-label={`Remove the prompt style ${name}`}
+            onclick={() => removePrompt(name)}
+          >
+            Remove
+          </button>
+        </div>
+      {/each}
+      <label class="flex items-center gap-2 text-sm text-fg">
+        <input type="radio" name="zsh-prompt" value="none" bind:group={prompt} class="accent-accent" />
+        None <span class="text-xs text-faint">the .zshrc and theme below as written</span>
+      </label>
+      <button
+        type="button"
+        class="text-xs text-muted underline decoration-dotted hover:text-fg disabled:opacity-50"
+        disabled={!loaded}
+        onclick={addPrompt}
+      >
+        Add your own .p10k.zsh…
+      </button>
+      <p id="zsh-prompt-hint" class="font-normal text-faint">
+        A style is a powerlevel10k config: the server gets powerlevel10k and that config as
+        <span class="font-mono">~/.p10k.zsh</span>, and p10k's setup wizard stays off. To make your own, run
+        <span class="font-mono">p10k configure</span> on a server once and add the
+        <span class="font-mono">~/.p10k.zsh</span> it writes.
+      </p>
+    </fieldset>
     <div class="space-y-1 text-xs font-medium text-muted">
       <label for="zsh-zshrc" class="block">.zshrc</label>
       <textarea
@@ -116,11 +187,18 @@
         id="zsh-theme"
         aria-describedby="zsh-theme-hint"
         bind:value={theme}
-        class="{field} font-mono"
+        class="{field} font-mono disabled:opacity-50"
         placeholder="romkatv/powerlevel10k"
         spellcheck="false"
+        disabled={presetActive}
       />
-      <p id="zsh-theme-hint" class="font-normal text-faint">A GitHub repository too, loaded before the plugins.</p>
+      <p id="zsh-theme-hint" class="font-normal text-faint">
+        {#if presetActive}
+          The prompt style brings powerlevel10k; pick None above to use a theme of your own.
+        {:else}
+          A GitHub repository too, loaded before the plugins.
+        {/if}
+      </p>
     </div>
 
     <div class="space-y-1 text-xs text-muted">

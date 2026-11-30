@@ -93,7 +93,21 @@ export interface EngineHandle {
 }
 
 export async function createTerminal(engine: TerminalEngineId, options: TerminalOptions): Promise<EngineHandle> {
+  await loadBundledNerdFont();
   return engine === 'ghostty' ? createGhostty(options) : createXterm(options);
+}
+
+// A web font loads only once a page uses it, but both engines draw on a canvas, which
+// does not wait: the prompt's first icons (powerlevel10k's) would draw as boxes. So the
+// bundled MesloLGS NF (app.css) is loaded before a terminal is made, once per page.
+let nerdFontReady: Promise<unknown> | undefined;
+function loadBundledNerdFont(): Promise<unknown> {
+  if (typeof document === 'undefined' || !document.fonts) return Promise.resolve();
+  nerdFontReady ??= Promise.all([
+    document.fonts.load('13px "MesloLGS NF"', ''),
+    document.fonts.load('bold 13px "MesloLGS NF"', '')
+  ]).catch(() => undefined);
+  return nerdFontReady;
 }
 
 async function createXterm(options: TerminalOptions): Promise<EngineHandle> {

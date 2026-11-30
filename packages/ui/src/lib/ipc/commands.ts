@@ -268,6 +268,18 @@ export async function zshProfileOpenFolder(): Promise<void> {
   if (res.status === 'error') throw new Error(res.error.message);
 }
 
+/** Picks a .p10k.zsh and keeps it as a prompt preset; its name, or null if cancelled. */
+export async function zshPromptAdd(): Promise<string | null> {
+  const res = await commands.zshPromptAdd();
+  if (res.status === 'error') throw new Error(res.error.message);
+  return res.data;
+}
+
+export async function zshPromptRemove(name: string): Promise<void> {
+  const res = await commands.zshPromptRemove(name);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
 export async function startZshInstall(hostName: string, setDefaultShell: boolean): Promise<void> {
   const res = await commands.startZshInstall(hostName, setDefaultShell);
   if (res.status === 'error') throw new Error(res.error.message);

@@ -125,6 +125,12 @@ export const commands = {
   async zshProfileOpenFolder(): Promise<Result<null, CommandError>> {
     return call('zsh_profile_open_folder');
   },
+  async zshPromptAdd(): Promise<Result<string | null, CommandError>> {
+    return call('zsh_prompt_add');
+  },
+  async zshPromptRemove(name: string): Promise<Result<null, CommandError>> {
+    return call('zsh_prompt_remove', name);
+  },
   async startZshInstall(hostName: string, setDefaultShell: boolean): Promise<Result<null, CommandError>> {
     return call('start_zsh_install', hostName, setDefaultShell);
   },
@@ -684,11 +690,13 @@ export type KeySetupProgress = { hostName: string; step: KeySetupStepDto };
 export type KeySetupRollback = { hostName: string; result: string };
 /** One step of the auto key-setup flow, for the progress view. */
 export type KeySetupStepDto = { index: number; total: number; description: string };
-export type ZshProfileInputDto = { zshrc: string; plugins: string; theme: string };
+/** `prompt`: `standard` (built into the app), `custom:<name>` (an added preset) or `none`. */
+export type ZshProfileInputDto = { zshrc: string; plugins: string; theme: string; prompt: string };
 export type ZshProfileDto = ZshProfileInputDto & {
   folder: string;
   homeFolder: string;
   homeFiles: string[];
+  customPrompts: string[];
   defaults: ZshProfileInputDto;
 };
 export type ZshInstallResultDto = {

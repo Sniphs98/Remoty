@@ -7,10 +7,12 @@ const PROFILE = {
   zshrc: 'PROMPT="> "\nsource ~/.zsh/plugins.zsh\n',
   plugins: 'zsh-users/zsh-autosuggestions\nzsh-users/zsh-syntax-highlighting\n',
   theme: '',
+  prompt: 'none',
+  customPrompts: ['team'],
   folder: '/home/user/.config/remoty/zsh',
   homeFolder: '/home/user/.config/remoty/zsh/home',
   homeFiles: ['.config/htop/htoprc', '.p10k.zsh'],
-  defaults: { zshrc: 'DEFAULT\n', plugins: 'zsh-users/zsh-autosuggestions\n', theme: '' }
+  defaults: { zshrc: 'DEFAULT\n', plugins: 'zsh-users/zsh-autosuggestions\n', theme: '', prompt: 'standard' }
 };
 
 async function boot(page: Page): Promise<void> {
@@ -34,6 +36,11 @@ async function boot(page: Page): Promise<void> {
               return Promise.resolve(null);
             case 'zsh_profile_load':
               return Promise.resolve(profile);
+            case 'zsh_prompt_add':
+              return Promise.resolve('mine');
+            case 'zsh_prompt_remove':
+              localStorage.setItem('e2e-zsh-removed', String(args[0]));
+              return Promise.resolve(null);
             case 'zsh_profile_save': {
               const p = args[0] as { plugins: string };
               if (p.plugins.includes('broken')) return Promise.reject({ message: '"broken" is not a GitHub plugin' });
@@ -131,8 +138,35 @@ test('edits the zsh profile in Settings', async ({ page }) => {
   await settings.getByRole('button', { name: 'Save' }).click();
   await expect(settings.getByText(/Saved/)).toBeVisible();
   const saved = JSON.parse((await settings.evaluate(() => localStorage.getItem('e2e-zsh-saved'))) ?? '{}');
-  expect(saved).toEqual({ zshrc: PROFILE.zshrc, plugins: 'zsh-users/zsh-autosuggestions\n', theme: 'romkatv/powerlevel10k' });
+  expect(saved).toEqual({ zshrc: PROFILE.zshrc, plugins: 'zsh-users/zsh-autosuggestions\n', theme: 'romkatv/powerlevel10k', prompt: 'none' });
 
   await settings.getByRole('button', { name: 'Back to the defaults' }).click();
   await expect(plugins).toHaveValue(PROFILE.defaults.plugins);
+  await expect(settings.getByRole('radio', { name: /Remoty standard/ })).toBeChecked();
+});
+
+test('picks, adds and removes prompt styles', async ({ page }) => {
+  await boot(page);
+  const settings = await openSettings(page);
+  await settings.getByRole('button', { name: 'zsh' }).click();
+
+  const theme = settings.getByLabel('Theme (optional)');
+  await expect(settings.getByRole('radio', { name: /None/ })).toBeChecked();
+  await expect(theme).toBeEnabled();
+
+  // A style brings powerlevel10k, so the theme field is not used meanwhile.
+  await settings.getByRole('radio', { name: /Remoty standard/ }).check();
+  await expect(theme).toBeDisabled();
+
+  await settings.getByRole('button', { name: 'Add your own .p10k.zsh…' }).click();
+  await expect(settings.getByRole('radio', { name: 'mine' })).toBeChecked();
+
+  await settings.getByRole('button', { name: 'Remove the prompt style team' }).click();
+  await expect(settings.getByRole('radio', { name: 'team' })).toHaveCount(0);
+  expect(await settings.evaluate(() => localStorage.getItem('e2e-zsh-removed'))).toBe('team');
+
+  await settings.getByRole('button', { name: 'Save' }).click();
+  await expect(settings.getByText(/Saved/)).toBeVisible();
+  const saved = JSON.parse((await settings.evaluate(() => localStorage.getItem('e2e-zsh-saved'))) ?? '{}');
+  expect(saved.prompt).toBe('custom:mine');
 });

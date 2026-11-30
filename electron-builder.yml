@@ -32,6 +32,8 @@ directories:
 files:
   - dist/**/*
   - package.json
+  # The built-in zsh prompt style (core/zsh/profile.ts STANDARD_P10K_FILE).
+  - assets/**/*
   - "!**/*.test.js"
   - "!**/*.test.js.map"
 

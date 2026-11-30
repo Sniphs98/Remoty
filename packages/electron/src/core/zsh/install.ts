@@ -16,6 +16,8 @@ import {
   pluginArchiveUrl,
   pluginCacheName,
   pluginLoader,
+  promptFile,
+  P10K_THEME,
   zshCacheDir,
   zshHomeDir,
   zshProfileDir,
@@ -82,9 +84,19 @@ export async function installZsh(
   const dir = options.profileDir ?? zshProfileDir();
   const profile = await loadZshProfile(dir);
   const plugins = parsePluginList(profile.plugins);
-  const theme = profile.theme ? parsePluginSpec(profile.theme) : undefined;
+  // A prompt preset is a powerlevel10k config, so it brings p10k as the theme.
+  const p10kConfig = promptFile(profile.prompt, dir);
+  const themeSpec = p10kConfig ? P10K_THEME : profile.theme;
+  const theme = themeSpec ? parsePluginSpec(themeSpec) : undefined;
   const all: PluginSpec[] = theme ? [theme, ...plugins.filter((p) => p.name !== theme.name)] : plugins;
-  const homeFiles = (await listHomeFiles(zshHomeDir(dir))).filter(isSafeHomePath);
+  // Home files to copy: relative path on the server → file on this computer. The preset
+  // wins over a .p10k.zsh in the profile's home folder.
+  const homeSources = new Map<string, string>();
+  for (const f of (await listHomeFiles(zshHomeDir(dir))).filter(isSafeHomePath)) {
+    homeSources.set(f, join(zshHomeDir(dir), ...f.split('/')));
+  }
+  if (p10kConfig) homeSources.set('.p10k.zsh', p10kConfig);
+  const homeFiles = [...homeSources.keys()].sort();
 
   report('probe');
   const probe = await session.runShell(sh(PROBE_SCRIPT));
@@ -119,7 +131,7 @@ export async function installZsh(
   const local = await mkdtemp(join(tmpdir(), 'remoty-zsh-'));
   try {
     const staging = stagingDir(facts.home);
-    await writeFile(join(local, 'zshrc'), finalZshrc(profile.zshrc));
+    await writeFile(join(local, 'zshrc'), finalZshrc(profile.zshrc, p10kConfig !== undefined));
     await writeFile(join(local, 'plugins.zsh'), pluginLoader(plugins, theme));
     await writeFile(
       join(local, 'install.sh'),
@@ -149,7 +161,7 @@ export async function installZsh(
         report('upload', 'zsh');
         await put(sftp, zshArchive, `${staging}/zsh.tar.gz`);
       }
-      for (const f of homeFiles) await put(sftp, join(zshHomeDir(dir), ...f.split('/')), `${staging}/home/${f}`);
+      for (const f of homeFiles) await put(sftp, homeSources.get(f)!, `${staging}/home/${f}`);
     } finally {
       sftp.end();
     }

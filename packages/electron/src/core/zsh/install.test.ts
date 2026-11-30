@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import type { ExecResult } from '../automation/types.js';
 import { installZsh } from './install.js';
-import { saveZshProfile, zshHomeDir } from './profile.js';
+import { saveZshProfile, STANDARD_P10K_FILE, zshHomeDir } from './profile.js';
 import { isSafeHomePath, parseInstallOutput, parseProbe, zshBinAsset, zshBinUrl } from './script.js';
 
 const run = promisify(execFile);
@@ -181,7 +181,7 @@ exit 0
 
   it('brings its own zsh, unpacks the plugins and backs up the old .zshrc', async () => {
     await saveZshProfile(
-      { zshrc: 'PROMPT="> "\n', plugins: 'zsh-users/zsh-autosuggestions\nzsh-users/zsh-syntax-highlighting\n', theme: '' },
+      { zshrc: 'PROMPT="> "\n', plugins: 'zsh-users/zsh-autosuggestions\nzsh-users/zsh-syntax-highlighting\n', theme: '', prompt: 'none' },
       profileDir
     );
     await mkdir(join(zshHomeDir(profileDir), '.config', 'demo'), { recursive: true });
@@ -215,7 +215,7 @@ exit 0
 
   it('uses the zsh that is there, works from the kept copies when offline, and falls back to the login profile', async () => {
     await shim('zsh', fakeZsh.replace('#!/bin/sh\n', ''));
-    await saveZshProfile({ zshrc: 'source ~/.zsh/plugins.zsh\n', plugins: 'zsh-users/zsh-autosuggestions\n', theme: '' }, profileDir);
+    await saveZshProfile({ zshrc: 'source ~/.zsh/plugins.zsh\n', plugins: 'zsh-users/zsh-autosuggestions\n', theme: '', prompt: 'none' }, profileDir);
     await installZsh(session, { setDefaultShell: false, profileDir, fetchImpl }, () => undefined);
     await writeFile(join(home, '.bash_profile'), '# mine\n');
 
@@ -241,8 +241,25 @@ exit 0
     expect(await readdir(join(home, '.zsh', 'plugins'))).toEqual(['zsh-autosuggestions']);
   });
 
+  it('with a prompt style, brings powerlevel10k and that style as ~/.p10k.zsh', async () => {
+    archives.set('romkatv/powerlevel10k', await tarball('p10k', { 'powerlevel10k.zsh-theme': '# p10k\n' }, 'powerlevel10k-main'));
+    await saveZshProfile({ zshrc: 'source ~/.zsh/plugins.zsh\n', plugins: 'zsh-users/zsh-autosuggestions\n', theme: '', prompt: 'standard' }, profileDir);
+    // A .p10k.zsh in the profile's home folder gives way to the chosen style.
+    await mkdir(zshHomeDir(profileDir), { recursive: true });
+    await writeFile(join(zshHomeDir(profileDir), '.p10k.zsh'), '# not this one\n');
+
+    const result = await installZsh(session, { setDefaultShell: false, profileDir, fetchImpl }, () => undefined);
+
+    expect(result.plugins).toEqual(['powerlevel10k', 'zsh-autosuggestions']);
+    expect(await readFile(join(home, '.p10k.zsh'), 'utf-8')).toBe(await readFile(STANDARD_P10K_FILE, 'utf-8'));
+    const zshrc = await readFile(join(home, '.zshrc'), 'utf-8');
+    expect(zshrc).toContain('POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true');
+    expect(zshrc).toContain('source ~/.p10k.zsh');
+    expect(await readFile(join(home, '.zsh', 'plugins.zsh'), 'utf-8')).toMatch(/\(\n  powerlevel10k\n  zsh-autosuggestions\n\)/);
+  });
+
   it('says what is missing when this computer has never been online', async () => {
-    await saveZshProfile({ zshrc: '', plugins: 'zsh-users/zsh-autosuggestions\n', theme: '' }, profileDir);
+    await saveZshProfile({ zshrc: '', plugins: 'zsh-users/zsh-autosuggestions\n', theme: '', prompt: 'none' }, profileDir);
     const offline = (async () => {
       throw new Error('offline');
     }) as typeof fetch;

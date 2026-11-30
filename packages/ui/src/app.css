@@ -2,6 +2,25 @@
 @tailwind components;
 @tailwind utilities;
 
+/* MesloLGS NF, the Nerd Font powerlevel10k is made for, ships with the app so its icons
+   show in the terminal without installing a font. The terminal's font list names it as a
+   per-glyph fallback (TerminalView.svelte); terminalEngine.ts loads it before a terminal
+   opens. Apache-2.0, see static/fonts/MesloLGSNF-LICENSE.txt. */
+@font-face {
+  font-family: 'MesloLGS NF';
+  src: url('/fonts/MesloLGSNF-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: 'MesloLGS NF';
+  src: url('/fonts/MesloLGSNF-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
+
 /* Semantic design tokens (tech-gui.md §5.1), extracted from voice-brandbook.html.
    One name set, two value maps: a theme switch swaps `data-theme` and every
    surface follows. Components reference these tokens via Tailwind utilities
