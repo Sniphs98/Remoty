@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -130,6 +130,12 @@ export async function installZsh(
 
   const local = await mkdtemp(join(tmpdir(), 'remoty-zsh-'));
   try {
+    if (p10kConfig) {
+      // A style edited or checked out on Windows may have CRLF, which zsh cannot read.
+      const lf = join(local, 'p10k.zsh');
+      await writeFile(lf, (await readFile(p10kConfig, 'utf-8')).replace(/\r\n/g, '\n'));
+      homeSources.set('.p10k.zsh', lf);
+    }
     const staging = stagingDir(facts.home);
     await writeFile(join(local, 'zshrc'), finalZshrc(profile.zshrc, p10kConfig !== undefined));
     await writeFile(join(local, 'plugins.zsh'), pluginLoader(plugins, theme));

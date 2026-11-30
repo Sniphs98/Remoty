@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import type { ExecResult } from '../automation/types.js';
 import { installZsh } from './install.js';
-import { saveZshProfile, STANDARD_P10K_FILE, zshHomeDir } from './profile.js';
+import { addCustomPrompt, saveZshProfile, STANDARD_P10K_FILE, zshHomeDir } from './profile.js';
 import { isSafeHomePath, parseInstallOutput, parseProbe, zshBinAsset, zshBinUrl } from './script.js';
 
 const run = promisify(execFile);
@@ -251,11 +251,23 @@ exit 0
     const result = await installZsh(session, { setDefaultShell: false, profileDir, fetchImpl }, () => undefined);
 
     expect(result.plugins).toEqual(['powerlevel10k', 'zsh-autosuggestions']);
-    expect(await readFile(join(home, '.p10k.zsh'), 'utf-8')).toBe(await readFile(STANDARD_P10K_FILE, 'utf-8'));
+    expect(await readFile(join(home, '.p10k.zsh'), 'utf-8')).toBe((await readFile(STANDARD_P10K_FILE, 'utf-8')).replace(/\r\n/g, '\n'));
     const zshrc = await readFile(join(home, '.zshrc'), 'utf-8');
     expect(zshrc).toContain('POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true');
     expect(zshrc).toContain('source ~/.p10k.zsh');
     expect(await readFile(join(home, '.zsh', 'plugins.zsh'), 'utf-8')).toMatch(/\(\n  powerlevel10k\n  zsh-autosuggestions\n\)/);
+  });
+
+  it('puts an own style on the server with LF line endings, even if it was saved with CRLF', async () => {
+    archives.set('romkatv/powerlevel10k', await tarball('p10k', { 'powerlevel10k.zsh-theme': '# p10k\n' }, 'powerlevel10k-main'));
+    const src = join(root, 'team.p10k.zsh');
+    await writeFile(src, '# mine\r\ntypeset -g POWERLEVEL9K_MODE=nerdfont-v3\r\n');
+    const name = await addCustomPrompt(src, undefined, profileDir);
+    await saveZshProfile({ zshrc: '', plugins: '', theme: '', prompt: `custom:${name}` }, profileDir);
+
+    await installZsh(session, { setDefaultShell: false, profileDir, fetchImpl }, () => undefined);
+
+    expect(await readFile(join(home, '.p10k.zsh'), 'utf-8')).toBe('# mine\ntypeset -g POWERLEVEL9K_MODE=nerdfont-v3\n');
   });
 
   it('says what is missing when this computer has never been online', async () => {

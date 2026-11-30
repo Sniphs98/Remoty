@@ -1,0 +1,4 @@
+# Files that end up on a Linux server as they are must keep LF line endings, also in a
+# Windows checkout: zsh cannot read a config with CRLF.
+*.zsh text eol=lf
+*.sh text eol=lf
