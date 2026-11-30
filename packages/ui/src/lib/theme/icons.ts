@@ -37,4 +37,5 @@ export type IconName =
   | 'list'
   | 'send'
   | 'stop'
-  | 'star';
+  | 'star'
+  | 'copy';

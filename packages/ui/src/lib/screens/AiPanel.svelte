@@ -20,6 +20,7 @@
   } from '$lib/ipc/commands';
   import { lastError } from '$lib/stores/notifications';
   import { openSettingsWindow } from '$lib/settingsWindow';
+  import CopyButton from '$lib/components/CopyButton.svelte';
   import AiCommandCard from './AiCommandCard.svelte';
   import type { CaptureResult } from './aiCapture';
   import { aiTextParts, relativeDay } from './aiText';
@@ -364,18 +365,33 @@
 
       {#each entries as entry (entry.id)}
         {#if entry.kind === 'user'}
-          <div class="ml-8 select-text whitespace-pre-wrap break-words rounded-xl bg-surface-well px-3 py-2 text-sm text-fg">{entry.text}</div>
+          <div class="group/msg ml-8">
+            <div class="select-text whitespace-pre-wrap break-words rounded-xl bg-surface-well px-3 py-2 text-sm text-fg">{entry.text}</div>
+            <div class="mt-0.5 flex justify-end">
+              <CopyButton text={entry.text} label="Copy message" class="opacity-0 group-hover/msg:opacity-100" />
+            </div>
+          </div>
         {:else if entry.kind === 'assistant'}
-          <div class="space-y-2">
+          <div class="group/msg space-y-2">
             {#if entry.text.trim()}
               <div class="select-text whitespace-pre-wrap break-words text-sm text-fg">
                 {#each aiTextParts(entry.text) as part, i (i)}
                   {#if part.kind === 'block'}
-                    <pre class="my-1 overflow-x-auto rounded-lg bg-surface-well px-2.5 py-2 font-mono text-xs">{part.text}</pre>
+                    <div class="group/block relative my-1 whitespace-normal">
+                      <pre class="overflow-x-auto whitespace-pre rounded-lg bg-surface-well py-2 pl-2.5 pr-9 font-mono text-xs">{part.text}</pre>
+                      <CopyButton
+                        text={part.text}
+                        label="Copy code"
+                        class="absolute right-1 top-1 opacity-0 group-hover/block:opacity-100"
+                      />
+                    </div>
                   {:else if part.kind === 'code'}
                     <code class="rounded bg-surface-well px-1 py-px font-mono text-xs">{part.text}</code>
                   {:else}{part.text}{/if}
                 {/each}
+              </div>
+              <div class="-mt-1 flex">
+                <CopyButton text={entry.text} label="Copy answer" class="opacity-0 group-hover/msg:opacity-100" />
               </div>
             {/if}
             {#if entry.notice}<p class="text-xs text-status-warn">{entry.notice}</p>{/if}
