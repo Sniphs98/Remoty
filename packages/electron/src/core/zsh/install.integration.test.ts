@@ -39,6 +39,11 @@ async function openTerminal(session: SshSession) {
   };
 }
 
+const RESET =
+  'if sudo -n true 2>/dev/null; then sudo -n chsh -s /bin/bash "$(id -un)" >/dev/null 2>&1 || sudo -n usermod -s /bin/bash "$(id -un)" >/dev/null 2>&1 || true; fi; ' +
+  "for f in ~/.profile ~/.bash_profile ~/.bash_login; do [ -f \"$f\" ] && sed -i '/# >>> remoty zsh >>>/,/# <<< remoty zsh <<</d' \"$f\"; done; " +
+  'rm -rf ~/.zsh ~/.zshrc ~/.zshrc.remoty-backup-* ~/.remoty-zsh-staging; true';
+
 describe('installZsh against the test target', () => {
   let session: SshSession;
   let profileDir: string;
@@ -46,11 +51,11 @@ describe('installZsh against the test target', () => {
   beforeAll(async () => {
     session = await SshSession.connect(testTargetHost());
     profileDir = await mkdtemp(join(tmpdir(), 'remoty-zsh-it-'));
-    await session.runShell('rm -rf ~/.zsh ~/.zshrc ~/.zshrc.remoty-backup-*');
+    await session.runShell(RESET);
   });
 
   afterAll(async () => {
-    await session.runShell('rm -rf ~/.zsh ~/.zshrc ~/.zshrc.remoty-backup-* ~/.remoty-zsh-staging');
+    await session.runShell(RESET);
     session.disconnect();
     await rm(profileDir, { recursive: true, force: true });
   });
@@ -66,8 +71,9 @@ describe('installZsh against the test target', () => {
       profileDir
     );
 
-    const result = await installZsh(session, { setDefaultShell: false, profileDir }, () => undefined);
+    const result = await installZsh(session, { setDefaultShell: true, profileDir }, () => undefined);
 
+    expect(['changed', 'profile']).toContain(result.shell);
     expect(result.plugins).toEqual(['zsh-autosuggestions', 'zsh-syntax-highlighting']);
     expect(result.zshPath).toMatch(/\/zsh$/);
     expect(result.zshVersion).toMatch(/^5\./);
