@@ -7,6 +7,14 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+    inputs:
+      skip-macos:
+        description: >-
+          Leave macOS out of the build and package matrices. The Release workflow sets
+          this and runs the macOS checks and packaging in its own optional job instead,
+          so a shortage of hosted macOS runners can't hold back a release.
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -41,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(inputs.skip-macos && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
 
     steps:
       - name: Checkout
@@ -133,7 +141,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(inputs.skip-macos && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: false
 
