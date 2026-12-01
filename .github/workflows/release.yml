@@ -11,9 +11,17 @@ name: Release
 #   3. package   — each OS builds its installers under that version and uploads them,
 #                  together with electron-builder's latest*.yml update manifests
 #                  (what electron-updater reads), into the draft.
-#   4. publish   — only once every platform uploaded: the draft is published, which
-#                  creates the git tag. A failure anywhere leaves at most a draft and
+#   4. publish   — once Linux and Windows uploaded: the draft is published, which
+#                  creates the git tag. A failure there leaves at most a draft and
 #                  no tag, so the next run simply computes the same version again.
+#
+# macOS is optional. GitHub's hosted macOS runners are often out of capacity, and a
+# job that never gets a runner is cancelled after ~15 minutes, which used to block
+# every release. So CI runs here without macOS, and macOS is checked, tested,
+# packaged and uploaded by its own job (package-macos) that publish waits for but
+# doesn't require. If it fails or never starts, the release goes out without the
+# macOS installers (and without latest-mac.yml, so Macs pick up the next release).
+# Pull requests still run the full CI, macOS included.
 #
 # Run it by hand (Actions → Release → Run workflow) for a dry run: the same checks and
 # packaging, with the installers attached to the run as artifacts instead of released.
@@ -34,6 +42,8 @@ jobs:
   ci:
     name: CI
     uses: ./.github/workflows/ci.yml
+    with:
+      skip-macos: true
 
   prepare:
     name: Decide version
@@ -85,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     env:
       # Unsigned builds: don't let electron-builder go looking for a signing identity.
       CSC_IDENTITY_AUTO_DISCOVERY: false
@@ -146,10 +156,72 @@ jobs:
             release/*.yml
           retention-days: 7
 
+  # Optional, see the header: the same steps as `package`, plus the macOS type-check
+  # and unit tests that CI skips in this workflow.
+  package-macos:
+    name: Package · macos-latest (optional)
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    permissions:
+      contents: write
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type-check + svelte-check
+        run: npm run check
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Stamp the release version
+        run: npm version "${{ needs.prepare.outputs.version }}" --no-git-tag-version --allow-same-version --workspace packages/electron
+
+      - run: npm run build
+
+      - name: Package and upload to the draft release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --publish always
+
+      - name: Package (dry run)
+        if: github.event_name == 'workflow_dispatch'
+        run: npx electron-builder --publish never
+
+      - name: Keep the dry-run installers
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-macos-latest
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.yml
+          retention-days: 7
+
   publish:
     name: Publish release
-    needs: [prepare, package]
-    if: needs.prepare.outputs.release == 'true' && github.event_name == 'push'
+    needs: [prepare, package, package-macos]
+    # always() so a failed or never-started package-macos doesn't skip this job;
+    # everything that is required is checked explicitly instead.
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.package.result == 'success' &&
+      needs.prepare.outputs.release == 'true' &&
+      github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -159,4 +231,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh release edit "$TAG" --draft=false --latest
+          MACOS: ${{ needs.package-macos.result }}
+        run: |
+          if [ "$MACOS" != success ]; then
+            echo "::warning::macOS packaging did not succeed ($MACOS), publishing $TAG without the macOS installers."
+          fi
+          gh release edit "$TAG" --draft=false --latest
