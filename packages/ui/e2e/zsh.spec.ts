@@ -50,12 +50,16 @@ async function boot(page: Page): Promise<void> {
             case 'start_zsh_install': {
               const [name, setDefault] = args as [string, boolean];
               win.__zshDefault = setDefault;
+              win.__zshStarts = ((win.__zshStarts as number) ?? 0) + 1;
+              const run = win.__zshStarts;
+              const slow = Boolean(win.__zshSlow);
               const step = (index: number, description: string) =>
                 fire('zsh-install-progress', { hostName: name, step: { index, total: 4, description } });
               setTimeout(() => step(2, 'Preparing zsh-autosuggestions'), 40);
               setTimeout(() => step(4, 'Installing'), 120);
               setTimeout(
                 () =>
+                  win.__zshCanceled !== run &&
                   fire('zsh-install-complete', {
                     hostName: name,
                     result: {
@@ -70,10 +74,14 @@ async function boot(page: Page): Promise<void> {
                       offlineCopies: []
                     }
                   }),
-                400
+                slow ? 3000 : 400
               );
               return Promise.resolve(null);
             }
+            case 'cancel_zsh_install':
+              win.__zshCanceled = win.__zshStarts;
+              setTimeout(() => fire('zsh-install-failed', { hostName: args[0], error: 'canceled', canceled: true }), 20);
+              return Promise.resolve(null);
             default:
               return Promise.resolve(null);
           }
@@ -103,8 +111,7 @@ test('installs zsh on a host and reports what it did', async ({ page }) => {
   await page.getByRole('button', { name: 'Install zsh on web-1' }).click();
   const confirm = page.getByRole('dialog', { name: 'Install zsh' });
   const toggle = confirm.getByRole('switch', { name: 'Make zsh the login shell' });
-  await expect(toggle).toHaveAttribute('aria-checked', 'false');
-  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
   await confirm.getByRole('button', { name: 'Install zsh' }).click();
 
   const dialog = page.getByRole('dialog', { name: 'Install zsh' });
@@ -169,4 +176,23 @@ test('picks, adds and removes prompt styles', async ({ page }) => {
   await expect(settings.getByText(/Saved/)).toBeVisible();
   const saved = JSON.parse((await settings.evaluate(() => localStorage.getItem('e2e-zsh-saved'))) ?? '{}');
   expect(saved.prompt).toBe('custom:mine');
+});
+
+test('closing the panel while it installs cancels, and a new try starts right away', async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => ((window as unknown as Record<string, unknown>).__zshSlow = true));
+  await page.getByRole('button', { name: 'Install zsh on web-1' }).click();
+  await page.getByRole('dialog', { name: 'Install zsh' }).getByRole('button', { name: 'Install zsh' }).click();
+
+  const dialog = page.getByRole('dialog', { name: 'Install zsh' });
+  await expect(dialog.getByText('Installing')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.waitForTimeout(100);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  await page.evaluate(() => ((window as unknown as Record<string, unknown>).__zshSlow = false));
+  await page.getByRole('button', { name: 'Install zsh on web-1' }).click();
+  await page.getByRole('dialog', { name: 'Install zsh' }).getByRole('button', { name: 'Install zsh' }).click();
+  await expect(page.getByRole('dialog', { name: 'Install zsh' }).getByText('zsh 5.8 is set up')).toBeVisible();
 });

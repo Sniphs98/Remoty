@@ -280,6 +280,11 @@ export async function zshPromptRemove(name: string): Promise<void> {
   if (res.status === 'error') throw new Error(res.error.message);
 }
 
+export async function cancelZshInstall(hostName: string): Promise<void> {
+  const res = await commands.cancelZshInstall(hostName);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
 export async function startZshInstall(hostName: string, setDefaultShell: boolean): Promise<void> {
   const res = await commands.startZshInstall(hostName, setDefaultShell);
   if (res.status === 'error') throw new Error(res.error.message);

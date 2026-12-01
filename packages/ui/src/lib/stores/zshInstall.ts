@@ -22,6 +22,11 @@ export function dismissZshInstall(): void {
   zshInstall.set(null);
 }
 
+export function cancelRunningZshInstall(run: ZshInstallRun | null, cancel: (hostName: string) => Promise<void>): void {
+  zshInstall.set(null);
+  if (run?.phase.kind === 'running') void cancel(run.hostName).catch(() => undefined);
+}
+
 export function reduceZshProgress(run: ZshInstallRun | null, hostName: string, step: KeySetupStepDto): ZshInstallRun | null {
   if (run?.hostName !== hostName || run.phase.kind !== 'running') return run;
   return { ...run, phase: { kind: 'running', step } };
@@ -31,7 +36,8 @@ export function reduceZshComplete(run: ZshInstallRun | null, hostName: string, r
   return { hostName, setDefaultShell: run?.hostName === hostName ? run.setDefaultShell : false, phase: { kind: 'complete', result } };
 }
 
-export function reduceZshFailed(run: ZshInstallRun | null, hostName: string, error: string): ZshInstallRun {
+export function reduceZshFailed(run: ZshInstallRun | null, hostName: string, error: string, canceled = false): ZshInstallRun | null {
+  if (canceled) return run?.hostName === hostName ? null : run;
   return { hostName, setDefaultShell: run?.hostName === hostName ? run.setDefaultShell : false, phase: { kind: 'failed', error } };
 }
 

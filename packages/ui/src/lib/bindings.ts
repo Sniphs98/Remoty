@@ -131,6 +131,9 @@ export const commands = {
   async zshPromptRemove(name: string): Promise<Result<null, CommandError>> {
     return call('zsh_prompt_remove', name);
   },
+  async cancelZshInstall(hostName: string): Promise<Result<null, CommandError>> {
+    return call('cancel_zsh_install', hostName);
+  },
   async startZshInstall(hostName: string, setDefaultShell: boolean): Promise<Result<null, CommandError>> {
     return call('start_zsh_install', hostName, setDefaultShell);
   },
@@ -712,7 +715,7 @@ export type ZshInstallResultDto = {
 };
 export type ZshInstallProgress = { hostName: string; step: KeySetupStepDto };
 export type ZshInstallComplete = { hostName: string; result: ZshInstallResultDto };
-export type ZshInstallFailed = { hostName: string; error: string };
+export type ZshInstallFailed = { hostName: string; error: string; canceled?: boolean };
 /** A metrics snapshot for a host. */
 export type MetricsDto = {
   cpuPercent?: number | null;

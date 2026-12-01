@@ -205,7 +205,7 @@ export function applyZshInstallComplete(payload: ZshInstallComplete): void {
 }
 
 export function applyZshInstallFailed(payload: ZshInstallFailed): void {
-  zshInstall.update((run) => reduceZshFailed(run, payload.hostName, payload.error));
+  zshInstall.update((run) => reduceZshFailed(run, payload.hostName, payload.error, payload.canceled ?? false));
 }
 
 // Snippets/Automation-run events. Mirrors key setup's shape: progress advances only the

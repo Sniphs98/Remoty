@@ -6,7 +6,9 @@ import type { SFTPWrapper } from 'ssh2';
 
 import type { SshSession } from '../ssh/session.js';
 import { shellQuote } from '../ssh/sftp.js';
-import { fetchToCache } from './download.js';
+import { fetchToCache, ZshInstallCanceled } from './download.js';
+
+export { ZshInstallCanceled };
 import {
   finalZshrc,
   listHomeFiles,
@@ -55,6 +57,7 @@ export interface ZshInstallOptions {
   setDefaultShell: boolean;
   profileDir?: string;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }
 
 export interface ZshInstallResult extends InstallOutcome {
@@ -70,10 +73,18 @@ function sh(script: string): string {
   return `sh -c ${shellQuote(script)}`;
 }
 
-function put(sftp: SFTPWrapper, local: string, remote: string): Promise<void> {
+function put(sftp: SFTPWrapper, local: string, remote: string, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) =>
-    sftp.fastPut(local, remote, (err) => (err ? reject(new Error(`could not copy ${remote}: ${err.message}`)) : resolve()))
+    sftp.fastPut(local, remote, (err) => {
+      if (signal?.aborted) reject(new ZshInstallCanceled());
+      else if (err) reject(new Error(`could not copy ${remote}: ${err.message}`));
+      else resolve();
+    })
   );
+}
+
+function checkCanceled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new ZshInstallCanceled();
 }
 
 export async function installZsh(
@@ -97,9 +108,12 @@ export async function installZsh(
   }
   if (p10kConfig) homeSources.set('.p10k.zsh', p10kConfig);
   const homeFiles = [...homeSources.keys()].sort();
+  const signal = options.signal;
 
+  checkCanceled(signal);
   report('probe');
-  const probe = await session.runShell(sh(PROBE_SCRIPT));
+  const probe = await session.runShell(sh(PROBE_SCRIPT), undefined, signal);
+  checkCanceled(signal);
   if (!probe.ok) throw new Error(`could not check the server: ${probe.error ?? 'unknown error'}`);
   const facts = parseProbe(probe.stdout ?? probe.output);
   if (!facts.hasTar) throw new Error('the server has no tar, which is needed to unpack the plugins');
@@ -109,11 +123,12 @@ export async function installZsh(
   const offlineCopies: string[] = [];
   const archives: { spec: PluginSpec; path: string }[] = [];
   for (const spec of all) {
+    checkCanceled(signal);
     report('download', spec.name);
     const file = await fetchToCache(
       pluginArchiveUrl(spec),
       join(cache, 'plugins', pluginCacheName(spec)),
-      { refresh: true, label: `${spec.owner}/${spec.repo}` },
+      { refresh: true, label: `${spec.owner}/${spec.repo}`, signal },
       options.fetchImpl
     );
     if (file.fromCache) offlineCopies.push(spec.name);
@@ -123,12 +138,15 @@ export async function installZsh(
   let zshArchive: string | undefined;
   if (facts.zsh === null) {
     const asset = zshBinAsset(facts.os, facts.arch);
+    checkCanceled(signal);
     report('download', 'zsh');
-    const file = await fetchToCache(zshBinUrl(asset), join(cache, 'zsh', asset), { refresh: false, label: 'zsh' }, options.fetchImpl);
+    const file = await fetchToCache(zshBinUrl(asset), join(cache, 'zsh', asset), { refresh: false, label: 'zsh', signal }, options.fetchImpl);
     zshArchive = file.path;
   }
 
+  checkCanceled(signal);
   const local = await mkdtemp(join(tmpdir(), 'remoty-zsh-'));
+  let staged: string | undefined;
   try {
     if (p10kConfig) {
       // A style edited or checked out on Windows may have CRLF, which zsh cannot read.
@@ -153,33 +171,46 @@ export async function installZsh(
     const mk = [`${staging}/plugins`, `${staging}/home`, ...[...homeDirs].map((d) => `${staging}/home/${d}`)]
       .map(shellQuote)
       .join(' ');
-    const prep = await session.runShell(sh(`rm -rf ${shellQuote(staging)} && mkdir -p ${mk} && chmod 700 ${shellQuote(staging)}`));
+    staged = staging;
+    const prep = await session.runShell(sh(`rm -rf ${shellQuote(staging)} && mkdir -p ${mk} && chmod 700 ${shellQuote(staging)}`), undefined, signal);
+    checkCanceled(signal);
     if (!prep.ok) throw new Error(`could not prepare a folder on the server: ${(prep.stderr ?? prep.output).trim() || prep.error}`);
 
     const sftp = await session.openSftp();
+    const stopUpload = (): void => sftp.end();
+    signal?.addEventListener('abort', stopUpload, { once: true });
     try {
-      for (const name of ['zshrc', 'plugins.zsh', 'install.sh']) await put(sftp, join(local, name), `${staging}/${name}`);
+      for (const name of ['zshrc', 'plugins.zsh', 'install.sh']) await put(sftp, join(local, name), `${staging}/${name}`, signal);
       for (const { spec, path } of archives) {
         report('upload', spec.name);
-        await put(sftp, path, `${staging}/plugins/${spec.name}.tar.gz`);
+        await put(sftp, path, `${staging}/plugins/${spec.name}.tar.gz`, signal);
       }
       if (zshArchive) {
         report('upload', 'zsh');
-        await put(sftp, zshArchive, `${staging}/zsh.tar.gz`);
+        await put(sftp, zshArchive, `${staging}/zsh.tar.gz`, signal);
       }
-      for (const f of homeFiles) await put(sftp, homeSources.get(f)!, `${staging}/home/${f}`);
+      for (const f of homeFiles) await put(sftp, homeSources.get(f)!, `${staging}/home/${f}`, signal);
     } finally {
+      signal?.removeEventListener('abort', stopUpload);
       sftp.end();
     }
 
+    checkCanceled(signal);
     report('install');
-    const run = await session.runShell(sh(`sh ${shellQuote(`${staging}/install.sh`)}`), INSTALL_TIMEOUT_MS);
+    const run = await session.runShell(sh(`sh ${shellQuote(`${staging}/install.sh`)}`), INSTALL_TIMEOUT_MS, signal);
+    checkCanceled(signal);
     if (!run.ok) {
       const why = (run.stderr ?? run.output).trim().split('\n').slice(-3).join(' ') || run.error || 'unknown error';
       await session.runShell(sh(`rm -rf ${shellQuote(staging)}`)).catch(() => undefined);
       throw new Error(`installing failed on the server: ${why}`);
     }
+    staged = undefined;
     return { ...parseInstallOutput(run.stdout ?? run.output), bundledZsh: zshArchive !== undefined, offlineCopies };
+  } catch (err) {
+    if (staged !== undefined && signal?.aborted) {
+      await session.runShell(sh(`rm -rf ${shellQuote(staged)}`)).catch(() => undefined);
+    }
+    throw err;
   } finally {
     await rm(local, { recursive: true, force: true });
   }

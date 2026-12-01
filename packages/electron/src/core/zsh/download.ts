@@ -4,6 +4,12 @@ import { dirname } from 'node:path';
 
 type Fetch = typeof fetch;
 
+export class ZshInstallCanceled extends Error {
+  constructor() {
+    super('canceled');
+  }
+}
+
 export interface CachedFile {
   path: string;
   fromCache: boolean;
@@ -23,14 +29,14 @@ async function isGzip(path: string): Promise<boolean> {
 export async function fetchToCache(
   url: string,
   dest: string,
-  opts: { refresh: boolean; label: string },
+  opts: { refresh: boolean; label: string; signal?: AbortSignal },
   fetchImpl: Fetch = fetch
 ): Promise<CachedFile> {
   const cached = existsSync(dest) && (await isGzip(dest));
   if (cached && !opts.refresh) return { path: dest, fromCache: true };
 
   try {
-    const res = await fetchImpl(url, { headers: { 'User-Agent': 'Remoty' }, redirect: 'follow' });
+    const res = await fetchImpl(url, { headers: { 'User-Agent': 'Remoty' }, redirect: 'follow', signal: opts.signal });
     if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
     const bytes = Buffer.from(await res.arrayBuffer());
     if (bytes.length < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) throw new Error('the download is not a .tar.gz file');
@@ -41,6 +47,7 @@ export async function fetchToCache(
     return { path: dest, fromCache: false };
   } catch (err) {
     await rm(`${dest}.part`, { force: true });
+    if (opts.signal?.aborted) throw new ZshInstallCanceled();
     if (cached) return { path: dest, fromCache: true };
     throw new Error(`could not download ${opts.label} (${(err as Error).message}) — this computer needs internet once, after that the copy it keeps is used`);
   }

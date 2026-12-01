@@ -1,13 +1,16 @@
 <script lang="ts">
   import Modal from '$lib/components/Modal.svelte';
   import { Button, Icon, StatusDot } from '$lib/theme';
-  import { zshInstall, dismissZshInstall, shellOutcome } from '$lib/stores/zshInstall';
+  import { zshInstall, cancelRunningZshInstall, shellOutcome } from '$lib/stores/zshInstall';
+  import { cancelZshInstall } from '$lib/ipc/commands';
+
+  const close = (): void => cancelRunningZshInstall($zshInstall, cancelZshInstall);
 </script>
 
 {#if $zshInstall}
   {@const run = $zshInstall}
   {@const phase = run.phase}
-  <Modal label="Install zsh" onClose={dismissZshInstall}>
+  <Modal label="Install zsh" onClose={close}>
     <div class="space-y-4 px-5 py-4">
       <div class="flex items-center gap-2.5">
         <Icon name="terminal" size={16} />
@@ -31,8 +34,11 @@
         </div>
         <p class="text-xs text-faint">
           Everything is downloaded on this computer and copied over, so the server needs no internet. An existing
-          .zshrc is kept as a backup.
+          .zshrc is kept as a backup. Closing this stops the install, and you can start it again any time.
         </p>
+        <div class="flex justify-end">
+          <Button variant="ghost" onclick={close}>Cancel</Button>
+        </div>
       {:else if phase.kind === 'complete'}
         {@const r = phase.result}
         <div class="flex items-start gap-2.5">
@@ -58,7 +64,7 @@
           </div>
         </div>
         <div class="flex justify-end">
-          <Button variant="primary" onclick={dismissZshInstall}>Done</Button>
+          <Button variant="primary" onclick={close}>Done</Button>
         </div>
       {:else}
         <div class="flex items-start gap-2.5">
@@ -70,7 +76,7 @@
           </div>
         </div>
         <div class="flex justify-end">
-          <Button variant="ghost" onclick={dismissZshInstall}>Close</Button>
+          <Button variant="ghost" onclick={close}>Close</Button>
         </div>
       {/if}
     </div>
