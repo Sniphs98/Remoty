@@ -14,6 +14,8 @@ async function boot(page: Page, opts: { risk?: string; answer?: string } = {}): 
     ({ hosts, risk, answer }) => {
       const win = window as unknown as Record<string, unknown>;
       localStorage.setItem('remoty-terminal-gpu', 'false');
+      // These tests read xterm's DOM; Ghostty (the default engine) draws into a canvas.
+      localStorage.setItem('remoty-terminal-engine', 'xterm');
       const listeners: Record<string, Array<(payload: unknown) => void>> = {};
       const fire = (channel: string, payload: unknown): void => {
         for (const cb of listeners[channel] ?? []) cb(payload);

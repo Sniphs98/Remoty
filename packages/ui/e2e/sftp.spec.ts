@@ -26,6 +26,8 @@ async function boot(
       // These tests read terminal text back from xterm's DOM renderer; with GPU
       // rendering on, it is drawn into a canvas instead.
       localStorage.setItem('remoty-terminal-gpu', String(gpu));
+      // These tests read xterm's DOM; Ghostty (the default engine) draws into a canvas.
+      localStorage.setItem('remoty-terminal-engine', 'xterm');
       const seededHosts = webOneDefaultPath
         ? hosts.map((h) => (h.name === 'web-1' ? { ...h, defaultPath: webOneDefaultPath } : h))
         : hosts;

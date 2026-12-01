@@ -248,7 +248,7 @@
                 </button>
                 <div class="min-w-0">
                   <p class="text-sm">GPU acceleration</p>
-                  <p class="text-xs text-muted">Draw terminals with WebGL, much faster under heavy output. Turn off if text renders garbled.</p>
+                  <p class="text-xs text-muted">Draw xterm.js terminals with WebGL, much faster under heavy output. Turn off if text renders garbled.</p>
                 </div>
               </div>
             </div>
@@ -257,16 +257,16 @@
               <h3 class={kicker}>Engine</h3>
               <p class="text-sm">Terminal engine</p>
               <p class="text-xs text-muted">
-                xterm.js is the proven default. Ghostty runs the terminal core of the Ghostty app, with more exact Unicode
-                and escape-sequence handling, but is still experimental here: it always draws without WebGL, and a theme
-                change only fully applies to new tabs. Applies to terminals you open from now on.
+                Ghostty, the default, runs the terminal core of the Ghostty app, with exact Unicode and escape-sequence
+                handling. It always draws without WebGL, and a theme change only fully applies to new tabs. xterm.js is the
+                alternative and the one GPU acceleration applies to. Applies to terminals you open from now on.
               </p>
               <div class="mt-2.5 inline-flex gap-1 rounded-xl bg-surface-inset p-1">
+                <button type="button" class="{seg} {segState($terminalEngine === 'ghostty')}" aria-pressed={$terminalEngine === 'ghostty'} onclick={() => terminalEngine.set('ghostty')}>
+                  Ghostty
+                </button>
                 <button type="button" class="{seg} {segState($terminalEngine === 'xterm')}" aria-pressed={$terminalEngine === 'xterm'} onclick={() => terminalEngine.set('xterm')}>
                   xterm.js
-                </button>
-                <button type="button" class="{seg} {segState($terminalEngine === 'ghostty')}" aria-pressed={$terminalEngine === 'ghostty'} onclick={() => terminalEngine.set('ghostty')}>
-                  Ghostty (experimental)
                 </button>
               </div>
             </div>
