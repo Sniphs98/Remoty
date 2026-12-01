@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { ExecResult } from '../automation/types.js';
-import { installZsh } from './install.js';
+import { installZsh, ZshInstallCanceled } from './install.js';
 import { addCustomPrompt, saveZshProfile, STANDARD_P10K_FILE, zshHomeDir } from './profile.js';
 import { isSafeHomePath, parseInstallOutput, parseProbe, zshBinAsset, zshBinUrl } from './script.js';
 
@@ -278,5 +278,36 @@ exit 0
     await expect(installZsh(session, { setDefaultShell: false, profileDir, fetchImpl: offline }, () => undefined)).rejects.toThrow(
       /could not download zsh-users\/zsh-autosuggestions/
     );
+  });
+
+  it('stops a slow download when canceled, even with a copy kept from before', async () => {
+    await saveZshProfile({ zshrc: '', plugins: 'zsh-users/zsh-autosuggestions\n', theme: '', prompt: 'none' }, profileDir);
+    await installZsh(session, { setDefaultShell: false, profileDir, fetchImpl }, () => undefined);
+    const controller = new AbortController();
+    const slow = ((_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        controller.abort();
+      })) as typeof fetch;
+    await expect(
+      installZsh(session, { setDefaultShell: false, profileDir, fetchImpl: slow, signal: controller.signal }, () => undefined)
+    ).rejects.toBeInstanceOf(ZshInstallCanceled);
+  });
+
+  it('leaves nothing on the server when canceled during the upload', async () => {
+    await saveZshProfile({ zshrc: 'echo new\n', plugins: 'zsh-users/zsh-autosuggestions\n', theme: '', prompt: 'none' }, profileDir);
+    await writeFile(join(home, '.zshrc'), 'old\n');
+    const controller = new AbortController();
+    await expect(
+      installZsh(session, { setDefaultShell: false, profileDir, fetchImpl, signal: controller.signal }, (step) => {
+        if (step === 'upload') controller.abort();
+      })
+    ).rejects.toBeInstanceOf(ZshInstallCanceled);
+    expect(existsSync(join(home, '.remoty-zsh-staging'))).toBe(false);
+    expect(existsSync(join(home, '.zsh'))).toBe(false);
+    expect(await readFile(join(home, '.zshrc'), 'utf-8')).toBe('old\n');
+
+    const again = await installZsh(session, { setDefaultShell: false, profileDir, fetchImpl }, () => undefined);
+    expect(again.plugins).toEqual(['zsh-autosuggestions']);
   });
 });

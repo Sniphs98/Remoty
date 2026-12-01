@@ -4,7 +4,7 @@ import { dialog, shell, type IpcMain } from 'electron';
 
 import { dialogDefaultPath, rememberDialogChoice } from '../core/dialogFolder.js';
 import { SshSession } from '../core/ssh/session.js';
-import { installZsh, ZSH_INSTALL_STEPS, zshStepDescription, type ZshInstallResult } from '../core/zsh/install.js';
+import { installZsh, ZshInstallCanceled, ZSH_INSTALL_STEPS, zshStepDescription, type ZshInstallResult } from '../core/zsh/install.js';
 import {
   addCustomPrompt,
   DEFAULT_PROFILE,
@@ -41,7 +41,7 @@ function handle<A extends unknown[], R>(fn: (...args: A) => Promise<R>): (_e: un
   };
 }
 
-const running = new Set<string>();
+const running = new Map<string, { controller: AbortController; done: Promise<void>; superseded: boolean }>();
 
 export function registerZshIpc(ipcMain: IpcMain, state: GuiState): void {
   ipcMain.handle(
@@ -106,16 +106,30 @@ export function registerZshIpc(ipcMain: IpcMain, state: GuiState): void {
     })
   );
 
-  ipcMain.handle('start_zsh_install', (_event, hostName: string, setDefaultShell: boolean) => {
+  ipcMain.handle('cancel_zsh_install', (_event, hostName: string) => {
+    running.get(hostName)?.controller.abort();
+    return null;
+  });
+
+  ipcMain.handle('start_zsh_install', async (_event, hostName: string, setDefaultShell: boolean) => {
     const host = state.hostByName(hostName);
     if (host === undefined) throw toCommandError(new Error(`unknown host '${hostName}'`));
-    if (running.has(hostName)) throw toCommandError(new Error(`zsh is already being installed on '${hostName}'`));
-    running.add(hostName);
-    void (async () => {
+    const previous = running.get(hostName);
+    if (previous) {
+      previous.superseded = true;
+      previous.controller.abort();
+      await previous.done;
+    }
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const entry = { controller, done: Promise.resolve(), superseded: false };
+    running.set(hostName, entry);
+    entry.done = (async () => {
       let session: SshSession | undefined;
       try {
         session = await SshSession.connect(host);
-        const result = await installZsh(session, { setDefaultShell: Boolean(setDefaultShell) }, (step, detail) => {
+        if (signal.aborted) throw new ZshInstallCanceled();
+        const result = await installZsh(session, { setDefaultShell: Boolean(setDefaultShell), signal }, (step, detail) => {
           state.emit('zsh-install-progress', {
             hostName,
             step: { index: ZSH_INSTALL_STEPS.indexOf(step) + 1, total: ZSH_INSTALL_STEPS.length, description: zshStepDescription(step, detail) }
@@ -123,11 +137,14 @@ export function registerZshIpc(ipcMain: IpcMain, state: GuiState): void {
         });
         state.emit('zsh-install-complete', { hostName, result });
       } catch (e) {
-        state.emit('zsh-install-failed', { hostName, error: (e as Error).message });
+        const canceled = signal.aborted || e instanceof ZshInstallCanceled;
+        if (canceled && entry.superseded) return;
+        state.emit('zsh-install-failed', { hostName, error: canceled ? 'canceled' : (e as Error).message, canceled });
       } finally {
         session?.disconnect();
-        running.delete(hostName);
+        if (running.get(hostName) === entry) running.delete(hostName);
       }
     })();
+    return null;
   });
 }

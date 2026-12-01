@@ -54,7 +54,7 @@
   // Reset to the safer default (disable password login) each time the confirm dialog
   // opens, so a prior run's choice never silently carries over to a different host.
   let disablePasswordAuth = $state(true);
-  let zshDefaultShell = $state(false);
+  let zshDefaultShell = $state(true);
 
   // Host search (task 6): a round toggle slides a filter field out to its left and the
   // grid filters live. Frontend-only — the core stays untouched.
@@ -600,7 +600,7 @@
               title="Install zsh with your profile on {card.host.name}"
               aria-label="Install zsh on {card.host.name}"
               onclick={() => {
-                zshDefaultShell = false;
+                zshDefaultShell = true;
                 dialog = { kind: 'zshConfirm', host: card.host };
               }}
             >
