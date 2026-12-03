@@ -608,6 +608,7 @@ async function tryConnect(config: ConnectConfig): Promise<ConnectAttempt> {
       settled = true;
       resolve({ handshake, exhausted, error });
     };
+    client.on('connect', () => client.setNoDelay(true));
     client.on('handshake', () => {
       handshake = true;
     });
