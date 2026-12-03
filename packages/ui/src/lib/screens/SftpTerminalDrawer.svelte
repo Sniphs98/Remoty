@@ -65,6 +65,7 @@
       return false;
     }
     if (isPasteChord(event, mac)) {
+      event.preventDefault();
       void pasteFromClipboard(term).catch((err) => lastError.set(err instanceof Error ? err.message : String(err)));
       return false;
     }

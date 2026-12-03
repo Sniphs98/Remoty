@@ -129,23 +129,23 @@ async function createXterm(options: TerminalOptions): Promise<EngineHandle> {
 /** Roughly what one scrollback line costs ghostty-web, measured at 120 columns. */
 export const GHOSTTY_BYTES_PER_LINE = 2000;
 
-// ghostty-web compiles its WASM once per page; every terminal shares it.
-let ghosttyReady: Promise<typeof import('ghostty-web')> | undefined;
+let ghosttyModule: Promise<typeof import('ghostty-web')> | undefined;
 function loadGhostty(): Promise<typeof import('ghostty-web')> {
-  ghosttyReady ??= import('ghostty-web').then(async (mod) => {
-    await mod.init();
-    return mod;
-  });
-  // A failed load (no WASM support) shouldn't stick: the next tab tries again.
-  ghosttyReady.catch(() => (ghosttyReady = undefined));
-  return ghosttyReady;
+  ghosttyModule ??= import('ghostty-web');
+  ghosttyModule.catch(() => (ghosttyModule = undefined));
+  return ghosttyModule;
+}
+
+export async function loadGhosttyCore(): Promise<import('ghostty-web').Ghostty> {
+  const { Ghostty } = await loadGhostty();
+  return Ghostty.load();
 }
 
 async function createGhostty(options: TerminalOptions): Promise<EngineHandle> {
-  const { Terminal, FitAddon } = await loadGhostty();
+  const [{ Terminal, FitAddon }, ghostty] = await Promise.all([loadGhostty(), loadGhosttyCore()]);
   // ghostty-web's scrollback limit is in bytes of Ghostty's page memory, not lines (a
   // 120-column line takes about 1.6 KB), so the line count becomes a byte budget.
-  const inner = new Terminal({ ...options, scrollback: options.scrollback * GHOSTTY_BYTES_PER_LINE });
+  const inner = new Terminal({ ...options, ghostty, scrollback: options.scrollback * GHOSTTY_BYTES_PER_LINE });
   const fitAddon = new FitAddon();
   inner.loadAddon(fitAddon);
   const term = new GhosttyTerminalAdapter(inner as unknown as GhosttyLike);
@@ -203,6 +203,8 @@ export class GhosttyTerminalAdapter implements EngineTerminal {
   private trims = 0;
   private renderPaused = false;
   private visibility: IntersectionObserver | undefined;
+  private parent: HTMLElement | undefined;
+  private keyClaimed = false;
   readonly buffer: { readonly active: EngineBuffer };
 
   constructor(private readonly inner: GhosttyLike) {
@@ -239,6 +241,8 @@ export class GhosttyTerminalAdapter implements EngineTerminal {
 
   open(parent: HTMLElement): void {
     this.inner.open(parent);
+    this.parent = parent;
+    parent.addEventListener('paste', this.handleNativePaste, true);
     // ghostty-web makes `parent` contenteditable to take keys, so the browser draws its own
     // blinking caret at the top-left, next to the terminal cursor on the canvas. Hide it.
     parent.style.caretColor = 'transparent';
@@ -296,8 +300,21 @@ export class GhosttyTerminalAdapter implements EngineTerminal {
   /** xterm's handler returns false to keep a key from the terminal; ghostty-web's
    *  returns true for that. */
   attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void {
-    this.inner.attachCustomKeyEventHandler((event) => !handler(event));
+    this.inner.attachCustomKeyEventHandler((event) => {
+      if (handler(event)) return false;
+      this.keyClaimed = true;
+      setTimeout(() => (this.keyClaimed = false));
+      return true;
+    });
   }
+
+  private readonly handleNativePaste = (event: ClipboardEvent): void => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (this.keyClaimed) return;
+    const text = event.clipboardData?.getData('text/plain');
+    if (text) this.paste(text);
+  };
 
   onData(listener: (data: string) => void): Disposable {
     return this.inner.onData(listener);
@@ -348,6 +365,8 @@ export class GhosttyTerminalAdapter implements EngineTerminal {
   }
 
   dispose(): void {
+    this.parent?.removeEventListener('paste', this.handleNativePaste, true);
+    this.parent = undefined;
     this.visibility?.disconnect();
     this.visibility = undefined;
     this.writeListeners.clear();

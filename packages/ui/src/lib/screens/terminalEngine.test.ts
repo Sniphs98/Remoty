@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GhosttyTerminalAdapter, type Disposable, type GhosttyLike } from './terminalEngine';
+import { GhosttyTerminalAdapter, loadGhosttyCore, type Disposable, type GhosttyLike } from './terminalEngine';
 import { runAndCapture } from './aiCapture';
 
 /** A line-based stand-in for ghostty-web's Terminal: lines numbered from the top of the
@@ -63,8 +64,12 @@ class FakeGhostty implements GhosttyLike {
     }
   }
 
-  open(): void {
+  open(parent: HTMLElement): void {
     this.sync();
+    parent.addEventListener('paste', (event) => {
+      const text = (event as ClipboardEvent).clipboardData?.getData('text/plain');
+      if (text) for (const l of this.dataListeners) l(text);
+    });
   }
   paste(text: string): void {
     for (const l of this.dataListeners) l(text);
@@ -97,9 +102,21 @@ class FakeGhostty implements GhosttyLike {
 function setup(rows = 4, maxLines = Infinity) {
   const fake = new FakeGhostty(rows, maxLines);
   const term = new GhosttyTerminalAdapter(fake);
-  const parent = { style: {} } as HTMLElement;
+  const parent = fakeParent();
   term.open(parent);
   return { fake, term, parent };
+}
+
+function fakeParent(): HTMLElement {
+  return document.createElement('div');
+}
+
+function nativePaste(parent: HTMLElement, text: string): Event {
+  const event = Object.assign(new Event('paste', { bubbles: true, cancelable: true }), {
+    clipboardData: { getData: (type: string) => (type === 'text/plain' ? text : '') }
+  });
+  parent.dispatchEvent(event);
+  return event;
 }
 
 describe('GhosttyTerminalAdapter', () => {
@@ -170,6 +187,57 @@ describe('GhosttyTerminalAdapter', () => {
     expect(fake.keyHandler?.({ key: 'x' } as KeyboardEvent)).toBe(false);
   });
 
+  describe('pasting', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('sends a paste from the browser once, through the terminal’s own paste', () => {
+      const { fake, term, parent } = setup();
+      const sent: string[] = [];
+      term.onData((d) => sent.push(d));
+      const pasted = vi.spyOn(fake, 'paste');
+      const event = nativePaste(parent, 'sudo mkdir -p /mnt/backup');
+      expect(pasted).toHaveBeenCalledOnce();
+      expect(sent).toEqual(['sudo mkdir -p /mnt/backup']);
+      expect(event.defaultPrevented).toBe(true);
+    });
+
+    it('drops the browser’s paste when the app already handled the key that caused it', () => {
+      vi.useFakeTimers();
+      const { fake, term, parent } = setup();
+      const sent: string[] = [];
+      term.onData((d) => sent.push(d));
+      term.attachCustomKeyEventHandler((e) => !(e.ctrlKey && e.shiftKey && e.key === 'V'));
+      fake.keyHandler?.({ type: 'keydown', key: 'V', ctrlKey: true, shiftKey: true } as KeyboardEvent);
+      term.paste('sudo mkdir -p /mnt/backup');
+      nativePaste(parent, 'sudo mkdir -p /mnt/backup');
+      expect(sent).toEqual(['sudo mkdir -p /mnt/backup']);
+
+      vi.runAllTimers();
+      nativePaste(parent, 'ls');
+      expect(sent).toEqual(['sudo mkdir -p /mnt/backup', 'ls']);
+    });
+
+    it('still pastes from the browser after a key the app left to the shell', () => {
+      const { fake, term, parent } = setup();
+      const sent: string[] = [];
+      term.onData((d) => sent.push(d));
+      term.attachCustomKeyEventHandler(() => true);
+      fake.keyHandler?.({ type: 'keydown', key: 'v', ctrlKey: true } as KeyboardEvent);
+      nativePaste(parent, 'echo hi');
+      expect(sent).toEqual(['echo hi']);
+    });
+
+    it('stops listening for pastes once disposed', () => {
+      const { fake, term, parent } = setup();
+      const pasted = vi.spyOn(fake, 'paste');
+      term.dispose();
+      nativePaste(parent, 'late');
+      expect(pasted).not.toHaveBeenCalled();
+    });
+  });
+
   it('re-themes through the renderer', () => {
     const { fake, term } = setup();
     term.setTheme({ background: '#000000' });
@@ -226,7 +294,7 @@ describe('GhosttyTerminalAdapter', () => {
         fake.animationFrameId = 8;
       };
       const term = new GhosttyTerminalAdapter(fake);
-      term.open({ style: {} } as HTMLElement);
+      term.open(fakeParent());
       return { fake, term, cancelled, starts: () => starts };
     }
 
@@ -254,5 +322,31 @@ describe('GhosttyTerminalAdapter', () => {
       term.dispose();
       expect(disconnected).toBe(true);
     });
+  });
+});
+
+describe('loadGhosttyCore', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function screenText(term: ReturnType<Awaited<ReturnType<typeof loadGhosttyCore>>['createTerminal']>): string {
+    const rows: string[] = [];
+    for (let y = 0; y < term.rows; y++) {
+      rows.push((term.getLine(y) ?? []).map((c) => (c.codepoint ? String.fromCodePoint(c.codepoint) : ' ')).join(''));
+    }
+    return rows.join('\n');
+  }
+
+  it('gives every terminal fresh memory, so a closed session’s text never shows in the next one', async () => {
+    const first = (await loadGhosttyCore()).createTerminal(200, 60);
+    for (let i = 0; i < 300; i++) first.write(`old session ${i} ${'#'.repeat(100)}\r\n`);
+    first.free();
+
+    const next = (await loadGhosttyCore()).createTerminal(80, 24);
+    next.write('erik@ubuntu:~$ ');
+    next.resize(200, 60);
+    expect(screenText(next)).toContain('erik@ubuntu:~$');
+    expect(screenText(next)).not.toContain('old session');
   });
 });
