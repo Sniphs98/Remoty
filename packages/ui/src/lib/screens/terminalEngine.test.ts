@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GhosttyTerminalAdapter, type Disposable, type GhosttyLike } from './terminalEngine';
 import { runAndCapture } from './aiCapture';
 
@@ -191,5 +191,68 @@ describe('GhosttyTerminalAdapter', () => {
     expect(result.output).toContain('file-a');
     expect(result.output).toContain('file-b');
     expect(result.note).toBeUndefined();
+  });
+
+  describe('drawing while hidden', () => {
+    let observed: ((entries: Array<{ isIntersecting: boolean }>) => void) | undefined;
+    let disconnected = false;
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      observed = undefined;
+      disconnected = false;
+    });
+
+    function setupVisible() {
+      vi.stubGlobal(
+        'IntersectionObserver',
+        class {
+          constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+            observed = cb;
+          }
+          observe(): void {}
+          disconnect(): void {
+            disconnected = true;
+          }
+        }
+      );
+      const cancelled: number[] = [];
+      vi.stubGlobal('cancelAnimationFrame', (id: number) => cancelled.push(id));
+      const fake = new FakeGhostty(4) as FakeGhostty & { animationFrameId?: number; startRenderLoop(): void };
+      let starts = 0;
+      fake.animationFrameId = 7;
+      fake.startRenderLoop = () => {
+        starts++;
+        fake.animationFrameId = 8;
+      };
+      const term = new GhosttyTerminalAdapter(fake);
+      term.open({ style: {} } as HTMLElement);
+      return { fake, term, cancelled, starts: () => starts };
+    }
+
+    it('stops the render loop while the tab is hidden and restarts it once when shown', () => {
+      const { fake, cancelled, starts } = setupVisible();
+      observed!([{ isIntersecting: false }]);
+      observed!([{ isIntersecting: false }]);
+      expect(cancelled).toEqual([7]);
+      expect(fake.animationFrameId).toBeUndefined();
+      observed!([{ isIntersecting: true }]);
+      observed!([{ isIntersecting: true }]);
+      expect(starts()).toBe(1);
+      expect(fake.animationFrameId).toBe(8);
+    });
+
+    it('keeps parsing output while hidden', () => {
+      const { term } = setupVisible();
+      observed!([{ isIntersecting: false }]);
+      term.write('hidden\nline');
+      expect(term.buffer.active.getLine(1)?.translateToString()).toBe('line');
+    });
+
+    it('stops watching visibility on dispose', () => {
+      const { term } = setupVisible();
+      term.dispose();
+      expect(disconnected).toBe(true);
+    });
   });
 });
