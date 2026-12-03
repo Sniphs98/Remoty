@@ -14,7 +14,8 @@
     "test:e2e": "npm run build && npm run test:e2e --workspace packages/ui",
     "test:integration": "npm run test:integration --workspace packages/electron",
     "package": "npm run build && electron-builder",
-    "package:dir": "npm run build && electron-builder --dir"
+    "package:dir": "npm run build && electron-builder --dir",
+    "bench:terminal-latency": "node scripts/terminal-latency.mjs"
   },
   "devDependencies": {
     "electron-builder": "^26.15.3"

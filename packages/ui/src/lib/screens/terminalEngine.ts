@@ -174,6 +174,8 @@ export interface GhosttyLike {
   /** Rows scrolled up from the bottom (0 = following output); may be fractional mid-animation. */
   getViewportY(): number;
   renderer?: { setTheme(theme: ITheme): void };
+  animationFrameId?: number;
+  startRenderLoop?(): void;
   open(parent: HTMLElement): void;
   write(data: Uint8Array | string, callback?: () => void): void;
   paste(text: string): void;
@@ -199,6 +201,8 @@ export class GhosttyTerminalAdapter implements EngineTerminal {
   /** Bumped each time the scrollback is seen full (old lines dropped off the top, so
    *  absolute row numbers shifted). */
   private trims = 0;
+  private renderPaused = false;
+  private visibility: IntersectionObserver | undefined;
   readonly buffer: { readonly active: EngineBuffer };
 
   constructor(private readonly inner: GhosttyLike) {
@@ -238,6 +242,21 @@ export class GhosttyTerminalAdapter implements EngineTerminal {
     // ghostty-web makes `parent` contenteditable to take keys, so the browser draws its own
     // blinking caret at the top-left, next to the terminal cursor on the canvas. Hide it.
     parent.style.caretColor = 'transparent';
+    if (typeof IntersectionObserver === 'undefined') return;
+    this.visibility = new IntersectionObserver((entries) => this.setRendering(entries[entries.length - 1].isIntersecting));
+    this.visibility.observe(parent);
+  }
+
+  private setRendering(visible: boolean): void {
+    const inner = this.inner;
+    if (!visible && !this.renderPaused && inner.animationFrameId !== undefined && inner.startRenderLoop) {
+      cancelAnimationFrame(inner.animationFrameId);
+      inner.animationFrameId = undefined;
+      this.renderPaused = true;
+    } else if (visible && this.renderPaused) {
+      this.renderPaused = false;
+      inner.startRenderLoop?.();
+    }
   }
 
   write(data: Uint8Array | string, callback?: () => void): void {
@@ -329,6 +348,8 @@ export class GhosttyTerminalAdapter implements EngineTerminal {
   }
 
   dispose(): void {
+    this.visibility?.disconnect();
+    this.visibility = undefined;
     this.writeListeners.clear();
     this.inner.dispose();
   }
