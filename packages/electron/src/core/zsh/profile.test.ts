@@ -18,7 +18,8 @@ import {
   pluginArchiveUrl,
   pluginCacheName,
   pluginLoader,
-  saveZshProfile
+  saveZshProfile,
+  STANDARD_P10K_FILE
 } from './profile.js';
 
 let dir: string;
@@ -163,5 +164,13 @@ describe('listHomeFiles', () => {
     await writeFile(join(dir, '.p10k.zsh'), '');
     await writeFile(join(dir, '.config', 'x', 'y.conf'), '');
     expect(await listHomeFiles(dir)).toEqual(['.config/x/y.conf', '.p10k.zsh']);
+  });
+});
+
+describe('the standard prompt style', () => {
+  it('draws no empty line before each prompt', async () => {
+    const config = await readFile(STANDARD_P10K_FILE, 'utf-8');
+    expect(config).toMatch(/^\s*typeset -g POWERLEVEL9K_PROMPT_ADD_NEWLINE=false$/m);
+    expect(config).not.toMatch(/^\s*typeset -g POWERLEVEL9K_PROMPT_ADD_NEWLINE=true$/m);
   });
 });
