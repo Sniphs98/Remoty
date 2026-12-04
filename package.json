@@ -18,7 +18,7 @@
     "bench:terminal-latency": "node scripts/terminal-latency.mjs"
   },
   "devDependencies": {
-    "electron-builder": "^26.15.3"
+    "electron-builder": "^26.18.0"
   },
   "overrides": {
     "dompurify": "^3.4.13"
