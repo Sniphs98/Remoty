@@ -401,6 +401,32 @@ test('the copy/paste chords are claimed, but plain Ctrl+V still reaches the shel
   await expect.poll(() => ptyWrites(page)).toContain('\x16');
 });
 
+for (const engine of ['xterm', 'ghostty'] as const) {
+  test(`Ctrl+Shift+V pastes once on ${engine}, and keeps the browser from pasting a second time`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await boot(page, { engine });
+    await page.getByTitle('sh on web-1').click();
+    await page.locator('.terminal-host').click();
+    await expect(async () => {
+      await page.keyboard.press('x');
+      expect(await ptyWrites(page)).toContain('x');
+    }).toPass();
+    await page.evaluate(() => {
+      const win = window as unknown as { __pasteKeyCancelled?: boolean; __terminalWrites: { text: string } };
+      window.addEventListener('keydown', (e) => {
+        if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'v') win.__pasteKeyCancelled = e.defaultPrevented;
+      });
+      win.__terminalWrites.text = '';
+      return navigator.clipboard.writeText('sudo mkdir -p /mnt/backup');
+    });
+
+    await page.keyboard.press('Control+Shift+V');
+    await expect.poll(() => ptyWrites(page)).toContain('sudo mkdir -p /mnt/backup');
+    expect(await page.evaluate(() => (window as unknown as { __pasteKeyCancelled?: boolean }).__pasteKeyCancelled)).toBe(true);
+    expect((await ptyWrites(page)).split('sudo mkdir').length - 1).toBe(1);
+  });
+}
+
 test('resizing the window tells the backend the new size', async ({ page }) => {
   await openTerminal(page);
   await page.evaluate(() => {
