@@ -59,6 +59,10 @@ export const commands = {
   async terminalResize(sessionId: number, cols: number, rows: number): Promise<Result<null, CommandError>> {
     return call('terminal_resize', sessionId, cols, rows);
   },
+  /** The key exchange an SSH tab's connection negotiated (null: no such SSH session). */
+  async terminalSecurity(sessionId: number): Promise<Result<ConnectionSecurityDto | null, CommandError>> {
+    return call('terminal_security', sessionId);
+  },
   async terminalClose(sessionId: number): Promise<Result<null, CommandError>> {
     return call('terminal_close', sessionId);
   },
@@ -115,6 +119,18 @@ export const commands = {
   },
   async startKeySetup(hostName: string, disablePasswordAuth: boolean): Promise<Result<null, CommandError>> {
     return call('start_key_setup', hostName, disablePasswordAuth);
+  },
+  /** The type of each host's key file, by host name (hosts with a key file only). */
+  async hostKeyTypes(): Promise<Result<Record<string, string | null>, CommandError>> {
+    return call('host_key_types');
+  },
+  /** Whether a host's server takes a post-quantum key (signs in to find out). */
+  async keyUpgradeCheck(hostName: string): Promise<Result<KeyUpgradeCheckDto, CommandError>> {
+    return call('key_upgrade_check', hostName);
+  },
+  /** Replace a host's key with an ML-DSA-44 + Ed25519 one; reports via `key-setup-*` events. */
+  async startKeyUpgrade(hostName: string, removeOldKey: boolean): Promise<Result<null, CommandError>> {
+    return call('start_key_upgrade', hostName, removeOldKey);
   },
   async zshProfileLoad(): Promise<Result<ZshProfileDto, CommandError>> {
     return call('zsh_profile_load');
@@ -1015,6 +1031,24 @@ export type GitHubWorkflowInputDto = {
 };
 
 /** A shell a local terminal tab can open: PowerShell, Command Prompt, a WSL distribution, zsh, … */
+/** A host's key, and whether its server takes a post-quantum one (core/ssh/keyUpgrade.ts). */
+export type KeyUpgradeCheckDto = {
+  keyType: string | null;
+  postQuantum: boolean;
+  serverAccepts: 'yes' | 'no' | 'unknown';
+  serverVersion: string | null;
+};
+
+/** The key exchange an SSH connection negotiated (core/ssh/keyExchange.ts). */
+export type ConnectionSecurityDto = {
+  /** e.g. `mlkem768x25519-sha256`; null when not known. */
+  kex: string | null;
+  /** The host's own key exchange is (hybrid) post-quantum. */
+  postQuantum: boolean;
+  /** Jump hosts on the way whose key exchange is classical. */
+  classicalJumps: string[];
+};
+
 export type TerminalProfileDto = {
   /** Stable across runs: `pwsh`, `cmd`, `wsl:Ubuntu`, `shell:/bin/zsh`, … */
   id: string;

@@ -47,8 +47,9 @@ for what works, what's in progress, and what's still planned.
 | ✅ | **Local terminals** | Shells on your own computer in the same tabs, no SSH needed: PowerShell, Command Prompt, Git Bash and every WSL distribution on Windows, your login shell and the other installed ones on macOS and Linux. |
 | ✅ | **Two-panel SFTP** | Local and remote side by side, drag & drop (also from your file manager), parallel transfers, smooth even in folders with thousands of files. Shortcut badges for local folders (one can be where every SFTP tab opens), and two folders on the same server side by side to move or copy between — the copy runs on the server. |
 | ✅ | **In-place file editor** | Double-click a text file to edit it with Monaco, the editor from VS Code, local or remote. |
-| ✅ | **One-click SSH key setup** | Generates an Ed25519 key, installs it, verifies it, and optionally turns off password login, with automatic rollback if anything fails. |
+| ✅ | **One-click SSH key setup** | Generates a key, installs it, verifies it, and optionally turns off password login, with automatic rollback if anything fails. Servers with OpenSSH 10.6+ get a post-quantum ML-DSA-44 + Ed25519 key, others Ed25519. A host whose key isn't post-quantum yet shows a shield button that upgrades it: new key added and proven on its own, then the old one taken out of authorized_keys (backup kept, restored if anything fails). |
 | ✅ | **zsh on any server** | Keep your .zshrc, plugins and theme in Settings → zsh and install them on a host with one click. Everything is downloaded on your computer and copied over, so the server needs no internet; if zsh is missing, a ready-made one is brought along without root. |
+| ✅ | **Post-quantum key exchange** | SSH connections use the hybrid ML-KEM-768 + X25519 key exchange (`mlkem768x25519-sha256`, OpenSSH 9.9+) whenever the server offers it, so recorded traffic can't be decrypted later by a quantum computer. A shield in each terminal tab shows whether the connection got it (green) or fell back to a classical one (amber). |
 | ✅ | **ProxyJump** | Hosts behind one or more bastions work everywhere: dashboard, terminal, SFTP. |
 | ✅ | **Encrypted passwords** | Stored passwords are encrypted with the OS keystore (DPAPI, Keychain, libsecret). |
 | ✅ | **1Password** | Read the address, port, user, domain or password of a host or a remote desktop connection from 1Password when connecting instead of storing it, and use SSH keys from the 1Password SSH agent. [How](#using-1password) |
@@ -175,6 +176,10 @@ npm run dev:electron     # build and start the app
 
 To try Remote Desktop against a real Windows, there is an optional Windows 11 test
 machine in a container: see [docker/windows-rdp-target](docker/windows-rdp-target/README.md).
+
+`ssh2` is patched (`patches/ssh2+1.17.0.patch`, applied by `patch-package` on
+`npm install`) to add the `mlkem768x25519-sha256` key exchange and `ssh-mldsa44-ed25519` keys; that is why the
+`ssh2` version is pinned. Updating `ssh2` means carrying the patch over.
 
 ```
 packages/electron   Electron main process: SSH/SFTP engine, config, IPC

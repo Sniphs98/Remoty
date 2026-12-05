@@ -2,6 +2,7 @@ import type { ClientChannel } from 'ssh2';
 
 import type { Host } from './client.js';
 import { SshSession } from './session.js';
+import type { ConnectionSecurity } from './keyExchange.js';
 import { reportConnectStage } from './connectProgress.js';
 import { resolveReference } from '../secrets/onePassword.js';
 import type { CoreEvent } from '../../event.js';
@@ -169,6 +170,11 @@ export class PtyManager {
     });
 
     return id;
+  }
+
+  /** The key exchange the session's connection negotiated (undefined: unknown id). */
+  security(id: SessionId): ConnectionSecurity | undefined {
+    return this.sessions.get(id)?.sshSession.security();
   }
 
   /** Sends raw bytes to the session. Unknown id is a no-op. */
