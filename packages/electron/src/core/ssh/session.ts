@@ -9,6 +9,7 @@ import type { ExecResult } from '../automation/types.js';
 import { normalizeShellCommand } from '../automation/shellCommand.js';
 import { ConnectionPool, type Lease } from './connectionPool.js';
 import { checkKnownHosts, hostPattern, learnKnownHost } from './knownHosts.js';
+import { connectionSecurity, recordKex, type ConnectionSecurity } from './keyExchange.js';
 import { connectReporter, reportConnectStage, withoutConnectProgress } from './connectProgress.js';
 import { resolveChain, jumpValue } from './jump.js';
 import { loadAllHosts } from '../config/hosts.js';
@@ -88,8 +89,18 @@ export function buildCdShellCommand(path: string): string {
 class SshConnection {
   constructor(
     public readonly client: Client,
-    private readonly jumps: Client[]
+    private readonly jumps: Client[],
+    /** The jump hosts' names, in the same order as `jumps`. */
+    private readonly jumpNames: string[] = []
   ) {}
+
+  /** The key exchange this connection negotiated, and whether it is post-quantum. */
+  security(): ConnectionSecurity {
+    return connectionSecurity(
+      this.client,
+      this.jumps.map((client, i) => ({ name: this.jumpNames[i] ?? `jump ${i + 1}`, client }))
+    );
+  }
 
   disconnect(): void {
     this.client.end();
@@ -305,6 +316,12 @@ export class SshSession {
     });
   }
 
+  /** The key exchange the connection under this session negotiated, and
+   *  whether it is post-quantum (see `keyExchange.ts`). */
+  security(): ConnectionSecurity {
+    return this.connection.security();
+  }
+
   /** Closes an own connection; gives a shared one back to the pool, which
    *  closes it once nothing else uses it. */
   disconnect(): void {
@@ -444,7 +461,7 @@ async function connectAndAuth(host: Host): Promise<SshConnection> {
     throw new SshAuthError(via !== undefined ? `connecting via '${via}' failed: ${(e as Error).message}` : (e as Error).message);
   }
 
-  return new SshConnection(target, jumps);
+  return new SshConnection(target, jumps, chain.map((hop) => hop.name));
 }
 
 /** `host` with its address and user read from 1Password where they are references
@@ -609,8 +626,9 @@ async function tryConnect(config: ConnectConfig): Promise<ConnectAttempt> {
       resolve({ handshake, exhausted, error });
     };
     client.on('connect', () => client.setNoDelay(true));
-    client.on('handshake', () => {
+    client.on('handshake', (negotiated?: { kex?: string }) => {
       handshake = true;
+      if (typeof negotiated?.kex === 'string') recordKex(client, negotiated.kex);
     });
     client.on('ready', () => {
       if (settled) return;

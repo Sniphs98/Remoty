@@ -59,6 +59,10 @@ export const commands = {
   async terminalResize(sessionId: number, cols: number, rows: number): Promise<Result<null, CommandError>> {
     return call('terminal_resize', sessionId, cols, rows);
   },
+  /** The key exchange an SSH tab's connection negotiated (null: no such SSH session). */
+  async terminalSecurity(sessionId: number): Promise<Result<ConnectionSecurityDto | null, CommandError>> {
+    return call('terminal_security', sessionId);
+  },
   async terminalClose(sessionId: number): Promise<Result<null, CommandError>> {
     return call('terminal_close', sessionId);
   },
@@ -1015,6 +1019,16 @@ export type GitHubWorkflowInputDto = {
 };
 
 /** A shell a local terminal tab can open: PowerShell, Command Prompt, a WSL distribution, zsh, … */
+/** The key exchange an SSH connection negotiated (core/ssh/keyExchange.ts). */
+export type ConnectionSecurityDto = {
+  /** e.g. `mlkem768x25519-sha256`; null when not known. */
+  kex: string | null;
+  /** The host's own key exchange is (hybrid) post-quantum. */
+  postQuantum: boolean;
+  /** Jump hosts on the way whose key exchange is classical. */
+  classicalJumps: string[];
+};
+
 export type TerminalProfileDto = {
   /** Stable across runs: `pwsh`, `cmd`, `wsl:Ubuntu`, `shell:/bin/zsh`, … */
   id: string;
