@@ -63,3 +63,52 @@ export function connectionSecurity(target: Client, jumps: { name: string; client
     classicalJumps: jumps.filter((j) => !isPostQuantumKex(kexOf(j.client))).map((j) => j.name)
   };
 }
+
+/** What an SSH server said about itself during the handshake. */
+export interface ServerInfo {
+  /** Its software version, e.g. `OpenSSH_10.6p1` (undefined: not known). */
+  version: string | undefined;
+  /** The public key algorithms it accepts for sign-in (`server-sig-algs`,
+   *  RFC 8308). Undefined when it didn't say, as older servers don't. */
+  signatureAlgorithms: string[] | undefined;
+}
+
+const serverInfo = new WeakMap<Client, ServerInfo>();
+
+/** Records what `client`'s server announced, once it is signed in. Reads two
+ *  values `ssh2` keeps: `_remoteVer` (its own) and `serverSigAlgs` (set by
+ *  patches/ssh2+1.17.0.patch). */
+export function recordServerInfo(client: Client): void {
+  const c = client as unknown as { _remoteVer?: unknown; serverSigAlgs?: unknown };
+  serverInfo.set(client, {
+    version: typeof c._remoteVer === 'string' ? c._remoteVer : undefined,
+    signatureAlgorithms: Array.isArray(c.serverSigAlgs) ? c.serverSigAlgs.filter((a): a is string => typeof a === 'string') : undefined
+  });
+}
+
+export function serverInfoOf(client: Client): ServerInfo {
+  return serverInfo.get(client) ?? { version: undefined, signatureAlgorithms: undefined };
+}
+
+/** The OpenSSH version in a server's software version (`OpenSSH_10.6p1` → [10, 6]). */
+export function openSshVersion(version: string | undefined): [number, number] | undefined {
+  const m = /^OpenSSH_(\d+)\.(\d+)/.exec(version ?? '');
+  return m ? [Number(m[1]), Number(m[2])] : undefined;
+}
+
+/** Whether a server takes `ssh-mldsa44-ed25519` keys for sign-in: `yes` when it lists
+ *  them in `server-sig-algs` or is OpenSSH 10.6+ (on by default there); `no` for an
+ *  OpenSSH older than 10.4 (no such keys), or another server whose list leaves them
+ *  out; `unknown` otherwise (OpenSSH 10.4/10.5 have them only when turned on). A
+ *  wrong `yes` costs nothing: the key upgrade proves the new key works before it
+ *  removes the old one. */
+export function acceptsMldsaKeys(info: ServerInfo): 'yes' | 'no' | 'unknown' {
+  if (info.signatureAlgorithms?.includes('ssh-mldsa44-ed25519')) return 'yes';
+  const v = openSshVersion(info.version);
+  if (v !== undefined) {
+    if (v[0] < 10 || (v[0] === 10 && v[1] < 4)) return 'no';
+    if (v[0] > 10 || v[1] >= 6) return 'yes';
+    return 'unknown';
+  }
+  return info.signatureAlgorithms !== undefined ? 'no' : 'unknown';
+}

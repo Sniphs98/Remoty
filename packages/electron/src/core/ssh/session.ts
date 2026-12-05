@@ -9,7 +9,7 @@ import type { ExecResult } from '../automation/types.js';
 import { normalizeShellCommand } from '../automation/shellCommand.js';
 import { ConnectionPool, type Lease } from './connectionPool.js';
 import { checkKnownHosts, hostPattern, learnKnownHost } from './knownHosts.js';
-import { connectionSecurity, recordKex, type ConnectionSecurity } from './keyExchange.js';
+import { connectionSecurity, recordKex, recordServerInfo, serverInfoOf, type ConnectionSecurity, type ServerInfo } from './keyExchange.js';
 import { connectReporter, reportConnectStage, withoutConnectProgress } from './connectProgress.js';
 import { resolveChain, jumpValue } from './jump.js';
 import { loadAllHosts } from '../config/hosts.js';
@@ -154,6 +154,14 @@ export class SshSession {
    *  is the point, e.g. proving that a freshly installed key authenticates. */
   static async connect(host: Host): Promise<SshSession> {
     return new SshSession(await connectAndAuth(host));
+  }
+
+  /** A session of its own that signs in to `host` with the private key `key` and
+   *  nothing else — no agent, no default key files, no password — so a success
+   *  proves that key alone is accepted (the key upgrade relies on that). Jump
+   *  hosts on the way sign in as usual. */
+  static async connectWithOnlyKey(host: Host, key: Buffer): Promise<SshSession> {
+    return new SshSession(await connectAndAuth(host, key));
   }
 
   /** A session over the connection shared by everything else talking to the
@@ -322,6 +330,12 @@ export class SshSession {
     return this.connection.security();
   }
 
+  /** What the host's SSH server said about itself: its version and which public
+   *  key algorithms it accepts (see `keyExchange.ts`). */
+  serverInfo(): ServerInfo {
+    return serverInfoOf(this.connection.client);
+  }
+
   /** Closes an own connection; gives a shared one back to the pool, which
    *  closes it once nothing else uses it. */
   disconnect(): void {
@@ -433,7 +447,7 @@ async function jumpChain(host: Host): Promise<Host[]> {
   return resolveChain(host, knownHosts ?? (await loadAllHosts()));
 }
 
-async function connectAndAuth(host: Host): Promise<SshConnection> {
+async function connectAndAuth(host: Host, onlyKey?: Buffer): Promise<SshConnection> {
   const chain = await jumpChain(host);
 
   const jumps: Client[] = [];
@@ -453,7 +467,7 @@ async function connectAndAuth(host: Host): Promise<SshConnection> {
 
   let target: Client;
   try {
-    target = jumps.length === 0 ? await connectDirect(host) : await connectTunnelled(jumps[jumps.length - 1], host);
+    target = jumps.length === 0 ? await connectDirect(host, onlyKey) : await connectTunnelled(jumps[jumps.length - 1], host, onlyKey);
   } catch (e) {
     for (const j of jumps) j.end();
     if (e instanceof OnePasswordLockedError) throw e;
@@ -479,14 +493,14 @@ export async function resolveHostAddress(host: Host): Promise<Host> {
 }
 
 /** Opens a TCP connection to `host` and authenticates. */
-async function connectDirect(host: Host): Promise<Client> {
-  return authenticate(await resolveHostAddress(host), {});
+async function connectDirect(host: Host, onlyKey?: Buffer): Promise<Client> {
+  return authenticate(await resolveHostAddress(host), {}, onlyKey);
 }
 
 /** Reaches `host` through the already-connected bastion `via`: a
  *  `direct-tcpip` channel on the bastion carries a second SSH session to
  *  the target, which is verified and authenticated in its own right. */
-async function connectTunnelled(via: Client, saved: Host): Promise<Client> {
+async function connectTunnelled(via: Client, saved: Host, onlyKey?: Buffer): Promise<Client> {
   const host = await resolveHostAddress(saved);
   const stream = await new Promise<import('ssh2').ClientChannel>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('SSH connection timed out (10 s)')), CONNECT_TIMEOUT_MS);
@@ -497,7 +511,7 @@ async function connectTunnelled(via: Client, saved: Host): Promise<Client> {
       else resolve(channel);
     });
   });
-  return authenticate(host, { sock: stream });
+  return authenticate(host, { sock: stream }, onlyKey);
 }
 
 /** The password for `host`: resolved from its 1Password reference if it has one,
@@ -549,7 +563,7 @@ async function authMethods(
  *  `MaxAuthTries` can drop that connection before the list is exhausted
  *  ("Too many authentication failures"); only then does it fall back to a
  *  fresh connection per method, so every method still gets its turn. */
-async function authenticate(host: Host, extra: Partial<ConnectConfig>): Promise<Client> {
+async function authenticate(host: Host, extra: Partial<ConnectConfig>, onlyKey?: Buffer): Promise<Client> {
   /** Set when the host key was refused: no point trying another method then. */
   let refusedKey: 'key-changed' | 'unreadable' | undefined;
   /** Set once the server presented its key — it was reached. */
@@ -577,7 +591,9 @@ async function authenticate(host: Host, extra: Partial<ConnectConfig>): Promise<
 
   const problems: string[] = [];
   const locked: OnePasswordLockedError[] = [];
-  const methods = await authMethods(host, problems, locked);
+  const methods: AnyAuthMethod[] = onlyKey
+    ? [{ type: 'publickey', username: host.user, key: onlyKey }]
+    : await authMethods(host, problems, locked);
   report({ stage: 'reach' });
   if (methods.length > 0) {
     const attempt = await tryConnect({ ...base, authHandler: methods });
@@ -631,6 +647,7 @@ async function tryConnect(config: ConnectConfig): Promise<ConnectAttempt> {
       if (typeof negotiated?.kex === 'string') recordKex(client, negotiated.kex);
     });
     client.on('ready', () => {
+      recordServerInfo(client);
       if (settled) return;
       settled = true;
       resolve({ client, handshake: true, exhausted: false });
@@ -719,7 +736,7 @@ async function tryReadKey(path: string): Promise<Buffer | undefined> {
   }
 }
 
-function expandTilde(path: string): string {
+export function expandTilde(path: string): string {
   if (path === '~') return homedir();
   if (path.startsWith('~/')) return join(homedir(), path.slice(2));
   return path;

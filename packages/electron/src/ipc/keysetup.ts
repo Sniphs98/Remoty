@@ -4,6 +4,15 @@ import { loadHosts, saveHosts } from '../core/config/hosts.js';
 import type { Host } from '../core/ssh/client.js';
 import { ALL_STEPS, setupKeyForHost, stepDescription, stepIndex, type KeySetupStep } from '../core/ssh/keySetup.js';
 import { SshSession } from '../core/ssh/session.js';
+import {
+  checkKeyUpgrade,
+  readCurrentKey,
+  upgradeKeyForHost,
+  upgradeStepDescription,
+  upgradeStepIndex,
+  UPGRADE_STEPS,
+  type KeyUpgradeStep
+} from '../core/ssh/keyUpgrade.js';
 import { toCommandError } from '../dto.js';
 import type { GuiState } from '../state/guiState.js';
 
@@ -25,6 +34,84 @@ export function registerKeySetupIpc(ipcMain: IpcMain, state: GuiState): void {
     }
     void runKeySetup(state, host, disablePasswordAuth);
   });
+
+  // The type of each host's key file (`ssh-ed25519`, `ssh-mldsa44-ed25519`, …), by
+  // host name, for hosts that have one — the dashboard marks the ones that aren't
+  // post-quantum. Local files only: no connection.
+  ipcMain.handle('host_key_types', async () => {
+    const entries = await Promise.all(
+      state.hostDtos().map(async (dto) => {
+        const host = state.hostByName(dto.name);
+        if (host?.identityFile === undefined) return undefined;
+        const { type } = await readCurrentKey(host.identityFile);
+        return [dto.name, type ?? null] as const;
+      })
+    );
+    return Object.fromEntries(entries.filter((e) => e !== undefined));
+  });
+
+  // Whether `hostName`'s server takes a post-quantum key: signs in (sharing the
+  // connection the dashboard already has, if any) and reads what the server announced.
+  ipcMain.handle('key_upgrade_check', async (_event, hostName: string) => {
+    const host = state.hostByName(hostName);
+    if (host === undefined) throw toCommandError(new Error(`unknown host '${hostName}'`));
+    try {
+      const session = await SshSession.shared(host);
+      try {
+        const check = await checkKeyUpgrade(host, session);
+        return { ...check, keyType: check.keyType ?? null, serverVersion: check.serverVersion ?? null };
+      } finally {
+        session.disconnect();
+      }
+    } catch (err) {
+      throw toCommandError(err);
+    }
+  });
+
+  // Replace the host's key with an ML-DSA-44 + Ed25519 one. Reports through the same
+  // `key-setup-*` events as a first key setup, so the same progress panel shows it.
+  ipcMain.handle('start_key_upgrade', (_event, hostName: string, removeOldKey: boolean) => {
+    const host = state.hostByName(hostName);
+    if (host === undefined) throw toCommandError(new Error(`unknown host '${hostName}'`));
+    // The new key path is saved in hosts.toml, which holds manual hosts only — on an
+    // imported host it would be lost, with the old key already gone from the server.
+    if (host.source !== 'manual') throw toCommandError(new Error(`'${hostName}' comes from ~/.ssh/config; edit it in Remoty first to upgrade its key`));
+    try {
+      state.tryBeginKeySetup(hostName);
+    } catch (err) {
+      throw toCommandError(err);
+    }
+    void runKeyUpgrade(state, host, removeOldKey);
+  });
+}
+
+async function runKeyUpgrade(state: GuiState, host: Host, removeOldKey: boolean): Promise<void> {
+  try {
+    let session: SshSession;
+    try {
+      session = await SshSession.connect(host);
+    } catch (e) {
+      state.emit('key-setup-failed', { hostName: host.name, error: `Connection failed: ${(e as Error).message}` });
+      return;
+    }
+    try {
+      const result = await upgradeKeyForHost(host, session, removeOldKey, (step: KeyUpgradeStep) => {
+        state.emit('key-setup-progress', {
+          hostName: host.name,
+          step: { index: upgradeStepIndex(step), total: UPGRADE_STEPS.length, description: upgradeStepDescription(step) }
+        });
+      });
+      // Persist BEFORE emitting, as for a first setup. Password settings are untouched.
+      await persistKey(host.name, result.keyPath, false);
+      state.emit('key-setup-complete', { hostName: host.name, keyPath: result.keyPath });
+    } catch (e) {
+      state.emit('key-setup-failed', { hostName: host.name, error: (e as Error).message });
+    } finally {
+      session.disconnect();
+    }
+  } finally {
+    state.endKeySetup();
+  }
 }
 
 async function runKeySetup(state: GuiState, host: Host, disablePasswordAuth: boolean): Promise<void> {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Client, Server, utils } from 'ssh2';
 import type { AddressInfo } from 'node:net';
 
-import { connectionSecurity, isPostQuantumKex, kexOf, recordKex } from './keyExchange.js';
+import { acceptsMldsaKeys, connectionSecurity, isPostQuantumKex, kexOf, recordKex } from './keyExchange.js';
 
 describe('isPostQuantumKex', () => {
   it('recognises the hybrid post-quantum methods', () => {
@@ -78,5 +78,27 @@ describe('ssh2 with the post-quantum patch', () => {
 
   it('falls back to curve25519 when the server does not offer it', async () => {
     expect(await negotiate(['curve25519-sha256'])).toBe('curve25519-sha256');
+  });
+});
+
+describe('acceptsMldsaKeys', () => {
+  it('trusts server-sig-algs when it lists the key type', () => {
+    expect(acceptsMldsaKeys({ version: 'OpenSSH_10.4', signatureAlgorithms: ['ssh-ed25519', 'ssh-mldsa44-ed25519'] })).toBe('yes');
+  });
+
+  it('knows OpenSSH before 10.4 has no such keys', () => {
+    expect(acceptsMldsaKeys({ version: 'OpenSSH_9.6p1', signatureAlgorithms: undefined })).toBe('no');
+    expect(acceptsMldsaKeys({ version: 'OpenSSH_10.2', signatureAlgorithms: ['ssh-ed25519'] })).toBe('no');
+  });
+
+  it('takes OpenSSH 10.6 and later as yes (on by default)', () => {
+    expect(acceptsMldsaKeys({ version: 'OpenSSH_10.6p2', signatureAlgorithms: undefined })).toBe('yes');
+    expect(acceptsMldsaKeys({ version: 'OpenSSH_11.0', signatureAlgorithms: undefined })).toBe('yes');
+  });
+
+  it('is unsure for OpenSSH 10.4/10.5 that do not list them, and for unknown servers', () => {
+    expect(acceptsMldsaKeys({ version: 'OpenSSH_10.5', signatureAlgorithms: ['ssh-ed25519'] })).toBe('unknown');
+    expect(acceptsMldsaKeys({ version: 'dropbear_2025.88', signatureAlgorithms: undefined })).toBe('unknown');
+    expect(acceptsMldsaKeys({ version: 'dropbear_2025.88', signatureAlgorithms: ['ssh-ed25519'] })).toBe('no');
   });
 });
