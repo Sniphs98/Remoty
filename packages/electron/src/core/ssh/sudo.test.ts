@@ -114,7 +114,8 @@ describe('sudoScript, run by sh', () => {
     writeFileSync(staged, 'new content');
     expect(run({ kind: 'write', path: target, content: 'ignored' }, staged).ok).toBe(true);
     expect(readFileSync(target, 'utf-8')).toBe('new content');
-    expect(statSync(target).mode & 0o777).toBe(0o640);
+    // Windows has no POSIX modes to keep (the host this runs on is always POSIX).
+    if (process.platform !== 'win32') expect(statSync(target).mode & 0o777).toBe(0o640);
   });
 
   it('uploads into a new file', () => {
