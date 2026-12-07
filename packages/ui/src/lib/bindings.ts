@@ -726,6 +726,10 @@ export type ZshInstallResultDto = {
   homeFiles: string[];
   backups: string[];
   profileFile: string | null;
+  /** Where gitstatusd was put for powerlevel10k, or null. */
+  gitstatusd: string | null;
+  /** Why powerlevel10k's git status was switched off, or null. */
+  gitstatusOff: string | null;
   bundledZsh: boolean;
   offlineCopies: string[];
 };

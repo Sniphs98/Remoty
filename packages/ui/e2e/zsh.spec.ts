@@ -70,6 +70,8 @@ async function boot(page: Page): Promise<void> {
                       homeFiles: ['.p10k.zsh'],
                       backups: ['/root/.zshrc.remoty-backup-20261121-201500'],
                       profileFile: null,
+                      gitstatusd: null,
+                      gitstatusOff: null,
                       bundledZsh: true,
                       offlineCopies: []
                     }

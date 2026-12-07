@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { ExecResult } from '../automation/types.js';
 import { installZsh, ZshInstallCanceled } from './install.js';
 import { addCustomPrompt, saveZshProfile, STANDARD_P10K_FILE, zshHomeDir } from './profile.js';
+import { gitstatusdFor, gitstatusdUrl, readTarGzEntry } from './gitstatus.js';
 import { isSafeHomePath, parseInstallOutput, parseProbe, zshBinAsset, zshBinUrl } from './script.js';
 
 const run = promisify(execFile);
@@ -52,9 +54,58 @@ describe('parseInstallOutput', () => {
       plugins: ['a', 'b'],
       homeFiles: [],
       backups: ['/h/.zshrc.remoty-backup-1'],
-      profileFile: null
+      profileFile: null,
+      gitstatusd: null,
+      gitstatusOff: null
     });
     expect(() => parseInstallOutput('REMOTY_PLUGIN=a\n')).toThrow(/did not finish/);
+  });
+});
+
+// Lines as powerlevel10k's gitstatus/install.info has them.
+const INSTALL_INFO = `# 3
+# Official gitstatusd binaries.
+uname_s_glob="darwin";         uname_m_glob="arm64";   file="gitstatusd-\${uname_s}-\${uname_m}";     version="v1.5.4"; sha256="eae979e990ca37c56ee39fadd0c3f392cbbd0c6bdfb9a603010be60d9e48910a";
+uname_s_glob="linux";          uname_m_glob="aarch64"; file="gitstatusd-\${uname_s}-\${uname_m}";     version="v1.5.4"; sha256="32b57eb28bf6d80b280e4020a0045184f8ca897b20b570c12948aa6838673225";
+uname_s_glob="linux";          uname_m_glob="armv8l";  file="gitstatusd-\${uname_s}-aarch64";        version="v1.5.4"; sha256="32b57eb28bf6d80b280e4020a0045184f8ca897b20b570c12948aa6838673225";
+uname_s_glob="linux";          uname_m_glob="x86_64";  file="gitstatusd-\${uname_s}-\${uname_m}";     version="v1.5.4"; sha256="9633816e7832109e530c9e2532b11a1edae08136d63aa7e40246c0339b7db304";
+
+# Fallbacks to official gitstatusd binaries.
+uname_s_glob="msys_nt-*";      uname_m_glob="x86_64";  file="gitstatusd-msys_nt-10.0-\${uname_m}";   version="v1.5.1"; sha256="5d3c626b5ee564dbc13ddba89752dc58b0efe925b26dbd8b2304849d9ba01732";
+`;
+
+describe('gitstatusdFor', () => {
+  it('picks the gitstatusd p10k would download, from its install.info', () => {
+    const linux = gitstatusdFor(INSTALL_INFO, 'Linux', 'x86_64');
+    expect(linux).toEqual({
+      file: 'gitstatusd-linux-x86_64',
+      version: 'v1.5.4',
+      sha256: '9633816e7832109e530c9e2532b11a1edae08136d63aa7e40246c0339b7db304'
+    });
+    expect(gitstatusdUrl(linux!)).toBe('https://github.com/romkatv/gitstatus/releases/download/v1.5.4/gitstatusd-linux-x86_64.tar.gz');
+    expect(gitstatusdFor(INSTALL_INFO, 'Linux', 'aarch64')?.file).toBe('gitstatusd-linux-aarch64');
+    expect(gitstatusdFor(INSTALL_INFO, 'Linux', 'armv8l')?.file).toBe('gitstatusd-linux-aarch64');
+    expect(gitstatusdFor(INSTALL_INFO, 'MSYS_NT-10.0-19045', 'x86_64')?.file).toBe('gitstatusd-msys_nt-10.0-x86_64');
+    expect(gitstatusdFor(INSTALL_INFO, 'Linux', 'riscv64')).toBeUndefined();
+    expect(gitstatusdFor(INSTALL_INFO, '', '')).toBeUndefined();
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('readTarGzEntry', () => {
+  it('finds a file below the top folder, also behind a long-name header', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'remoty-tar-'));
+    try {
+      const top = `powerlevel10k-${'a'.repeat(120)}`;
+      await mkdir(join(dir, 'src', top, 'gitstatus'), { recursive: true });
+      await writeFile(join(dir, 'src', top, 'gitstatus', 'install.info'), 'info\n');
+      await writeFile(join(dir, 'src', top, 'README.md'), 'readme\n');
+      await run('tar', ['-czf', join(dir, 'a.tar.gz'), '-C', join(dir, 'src'), '.']);
+      const gz = await readFile(join(dir, 'a.tar.gz'));
+      expect(readTarGzEntry(gz, 'gitstatus/install.info')?.toString()).toBe('info\n');
+      expect(readTarGzEntry(gz, 'gitstatus/missing')).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -309,5 +360,78 @@ exit 0
 
     const again = await installZsh(session, { setDefaultShell: false, profileDir, fetchImpl }, () => undefined);
     expect(again.plugins).toEqual(['zsh-autosuggestions']);
+  });
+  async function p10kWithGitstatus(daemon: string): Promise<void> {
+    const gitstatusd = await tarball('gsd', { 'gitstatusd-linux-x86_64': daemon });
+    const sha = createHash('sha256').update(gitstatusd).digest('hex');
+    const info = `# 3\nuname_s_glob="linux"; uname_m_glob="x86_64"; file="gitstatusd-\${uname_s}-\${uname_m}"; version="v1.5.4"; sha256="${sha}";\n`;
+    archives.set('gitstatus/releases/download/v1.5.4/gitstatusd-linux-x86_64.tar.gz', gitstatusd);
+    archives.set(
+      'romkatv/powerlevel10k',
+      await tarball('p10k', { 'powerlevel10k.zsh-theme': '# p10k\n', 'gitstatus/install.info': info }, 'powerlevel10k-main')
+    );
+  }
+
+  const daemonPath = (): string => join(home, '.zsh', 'plugins', 'powerlevel10k', 'gitstatus', 'usrbin', 'gitstatusd-linux-x86_64');
+
+  it('brings gitstatusd along where powerlevel10k looks for it, so it downloads nothing on the server', async () => {
+    await p10kWithGitstatus('#!/bin/sh\necho v1.5.4\n');
+    await saveZshProfile({ zshrc: '', plugins: '', theme: '', prompt: 'standard' }, profileDir);
+
+    const steps: string[] = [];
+    const result = await installZsh(session, { setDefaultShell: false, profileDir, fetchImpl }, (s, d) => steps.push(d ? `${s}:${d}` : s));
+
+    expect(steps).toContain('download:gitstatusd');
+    expect(steps).toContain('upload:gitstatusd');
+    expect(result.gitstatusd).toBe(daemonPath());
+    expect(result.gitstatusOff).toBeNull();
+    expect(existsSync(daemonPath())).toBe(true);
+    expect(await readFile(join(home, '.zshrc'), 'utf-8')).not.toContain('POWERLEVEL9K_DISABLE_GITSTATUS');
+
+    // Offline later, the kept copy is used again.
+    const offline = (async () => {
+      throw new Error('offline');
+    }) as typeof fetch;
+    archives.clear();
+    const again = await installZsh(session, { setDefaultShell: false, profileDir, fetchImpl: offline }, () => undefined);
+    expect(again.gitstatusd).toBe(daemonPath());
+  });
+
+  it('switches the git status off instead of hanging when there is no gitstatusd to bring', async () => {
+    await p10kWithGitstatus('#!/bin/sh\necho v1.5.4\n');
+    archives.delete('gitstatus/releases/download/v1.5.4/gitstatusd-linux-x86_64.tar.gz');
+    await saveZshProfile({ zshrc: '', plugins: '', theme: '', prompt: 'standard' }, profileDir);
+
+    const result = await installZsh(session, { setDefaultShell: false, profileDir, fetchImpl }, () => undefined);
+
+    expect(result.gitstatusd).toBeNull();
+    expect(result.gitstatusOff).toMatch(/could not download gitstatusd/);
+    const zshrc = await readFile(join(home, '.zshrc'), 'utf-8');
+    // After ~/.p10k.zsh, which unsets every POWERLEVEL9K_* setting first.
+    expect(zshrc.indexOf('POWERLEVEL9K_DISABLE_GITSTATUS=true')).toBeGreaterThan(zshrc.indexOf('source ~/.p10k.zsh'));
+  });
+
+  it('switches the git status off when the server has a CPU with no ready-made gitstatusd', async () => {
+    await shim('uname', 'case "$1" in -s) echo Linux ;; -m) echo riscv64 ;; esac');
+    await shim('zsh', fakeZsh.replace('#!/bin/sh\n', ''));
+    await p10kWithGitstatus('#!/bin/sh\necho v1.5.4\n');
+    await saveZshProfile({ zshrc: '', plugins: '', theme: '', prompt: 'standard' }, profileDir);
+
+    const result = await installZsh(session, { setDefaultShell: false, profileDir, fetchImpl }, () => undefined);
+
+    expect(result.gitstatusOff).toMatch(/no ready-made gitstatusd for Linux riscv64/);
+    expect(await readFile(join(home, '.zshrc'), 'utf-8')).toContain('POWERLEVEL9K_DISABLE_GITSTATUS=true');
+  });
+
+  it('switches the git status off when the gitstatusd brought along does not run on the server', async () => {
+    await p10kWithGitstatus('#!/bin/sh\nexit 1\n');
+    await saveZshProfile({ zshrc: '', plugins: '', theme: '', prompt: 'standard' }, profileDir);
+
+    const result = await installZsh(session, { setDefaultShell: false, profileDir, fetchImpl }, () => undefined);
+
+    expect(result.gitstatusd).toBeNull();
+    expect(result.gitstatusOff).toMatch(/does not run on this server/);
+    expect(existsSync(daemonPath())).toBe(false);
+    expect(await readFile(join(home, '.zshrc'), 'utf-8')).toMatch(/source ~\/\.p10k\.zsh\n[\s\S]*POWERLEVEL9K_DISABLE_GITSTATUS=true\n$/);
   });
 });

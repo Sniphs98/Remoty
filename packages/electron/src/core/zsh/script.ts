@@ -1,4 +1,5 @@
 import { shellQuote } from '../ssh/sftp.js';
+import { GITSTATUS_OFF_LINE } from './profile.js';
 
 export const ZSH_BIN_RELEASE = 'v6.1.1';
 export const ZSH_BIN_VERSION = '5.8';
@@ -80,6 +81,11 @@ export interface InstallScriptOptions {
   bundledZsh: boolean;
   setDefaultShell: boolean;
   homeFiles: string[];
+  /**
+   * A gitstatusd for powerlevel10k, uploaded as `gitstatusd.tar.gz`: it goes where p10k
+   * looks first (`<plugin>/gitstatus/usrbin/<file>`), so p10k downloads nothing.
+   */
+  gitstatusd?: { plugin: string; file: string };
 }
 
 export function isSafeHomePath(path: string): boolean {
@@ -165,13 +171,34 @@ put_home() {
   say "REMOTY_HOME_FILE=$1"
 }
 ${homeLines}
-
+${opts.gitstatusd ? gitstatusdBlock(opts.gitstatusd) : ''}
 SHELL_RESULT=unchanged
 ${opts.setDefaultShell ? defaultShellBlock() : ''}
 
 say "REMOTY_ZSH_PATH=$ZSH_PATH"
 say "REMOTY_ZSH_VERSION=$("$ZSH_PATH" -fc 'echo $ZSH_VERSION')"
 say "REMOTY_SHELL=$SHELL_RESULT"
+`;
+}
+
+function gitstatusdBlock(g: { plugin: string; file: string }): string {
+  const q = shellQuote;
+  // If the binary does not run here (an unusual CPU or libc), p10k would try to download
+  // another one and hang without internet, so the git status is switched off instead.
+  return `G="$Z/plugins/"${q(g.plugin)}"/gitstatus/usrbin"
+GF=${q(g.file)}
+rm -rf "$G/.unpack"
+mkdir -p "$G/.unpack"
+# Unpacked whole and then moved, as p10k's own gitstatus/install does.
+if tar -xzf "$S/gitstatusd.tar.gz" -C "$G/.unpack" && mv -f "$G/.unpack/$GF" "$G/$GF" && chmod 755 "$G/$GF" &&
+  "$G/$GF" --version >/dev/null 2>&1; then
+  rm -rf "$G/.unpack"
+  say "REMOTY_GITSTATUSD=$G/$GF"
+else
+  rm -rf "$G/.unpack" "$G/$GF"
+  printf '\\n# gitstatusd does not run on this server, and it has no internet to fetch another.\\n%s\\n' ${q(GITSTATUS_OFF_LINE)} >> "$HOME/.zshrc"
+  say "REMOTY_GITSTATUS_OFF=the gitstatusd brought along does not run on this server"
+fi
 `;
 }
 
@@ -225,6 +252,10 @@ export interface InstallOutcome {
   homeFiles: string[];
   backups: string[];
   profileFile: string | null;
+  /** Where gitstatusd was put for powerlevel10k, or null. */
+  gitstatusd: string | null;
+  /** Why powerlevel10k's git status was switched off, or null. */
+  gitstatusOff: string | null;
 }
 
 export function parseInstallOutput(output: string): InstallOutcome {
@@ -235,7 +266,9 @@ export function parseInstallOutput(output: string): InstallOutcome {
     plugins: [],
     homeFiles: [],
     backups: [],
-    profileFile: null
+    profileFile: null,
+    gitstatusd: null,
+    gitstatusOff: null
   };
   for (const line of output.replace(/\r\n/g, '\n').split('\n')) {
     const m = /^REMOTY_([A-Z_]+)=(.*)$/.exec(line.trim());
@@ -248,6 +281,8 @@ export function parseInstallOutput(output: string): InstallOutcome {
     else if (key === 'HOME_FILE') out.homeFiles.push(value);
     else if (key === 'BACKUP') out.backups.push(value);
     else if (key === 'PROFILE') out.profileFile = value;
+    else if (key === 'GITSTATUSD') out.gitstatusd = value;
+    else if (key === 'GITSTATUS_OFF') out.gitstatusOff = value;
   }
   if (!out.zshPath) throw new Error('the install script did not finish');
   return out;

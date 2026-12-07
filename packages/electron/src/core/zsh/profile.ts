@@ -84,6 +84,9 @@ export function zshPromptsDir(dir: string = zshProfileDir()): string {
   return join(dir, 'prompts');
 }
 
+/** Turns off p10k's git status, which needs gitstatusd (see gitstatus.ts). */
+export const GITSTATUS_OFF_LINE = 'typeset -g POWERLEVEL9K_DISABLE_GITSTATUS=true';
+
 const FILES = { zshrc: 'zshrc', plugins: 'plugins.txt', theme: 'theme.txt', prompt: 'prompt.txt' } as const;
 const PROMPT_EXT = '.p10k.zsh';
 
@@ -247,16 +250,22 @@ unset _remoty_p _remoty_d _remoty_f _remoty_zsh_plugins
  * The .zshrc as it goes on the server. With a prompt preset, powerlevel10k's wizard is
  * switched off before the theme loads, and ~/.p10k.zsh is read last, as p10k expects.
  */
-export function finalZshrc(zshrc: string, withPromptPreset = false): string {
+export function finalZshrc(zshrc: string, withPromptPreset = false, gitstatusOff = false): string {
   const text = zshrc.replace(/\r\n/g, '\n');
   const body = text.endsWith('\n') || text === '' ? text : `${text}\n`;
   const full = /\.zsh\/plugins\.zsh/.test(body) ? body : `${body}\nsource ~/.zsh/plugins.zsh\n`;
-  if (!withPromptPreset) return full;
+  // Last, because ~/.p10k.zsh starts by unsetting every POWERLEVEL9K_* setting. p10k reads
+  // it on the first prompt, after the whole .zshrc ran.
+  const off = gitstatusOff
+    ? `\n# There is no gitstatusd for this server, and without internet p10k would hang fetching one.\n${GITSTATUS_OFF_LINE}\n`
+    : '';
+  if (!withPromptPreset) return full + off;
   return (
     `# The prompt style comes from Remoty (Settings → Zsh), so p10k's wizard stays off.\n` +
     `typeset -g POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true\n\n` +
     full +
-    `\n[[ -r ~/.p10k.zsh ]] && source ~/.p10k.zsh\n`
+    `\n[[ -r ~/.p10k.zsh ]] && source ~/.p10k.zsh\n` +
+    off
   );
 }
 

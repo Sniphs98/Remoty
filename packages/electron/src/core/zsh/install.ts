@@ -7,6 +7,7 @@ import type { SFTPWrapper } from 'ssh2';
 import type { SshSession } from '../ssh/session.js';
 import { shellQuote } from '../ssh/sftp.js';
 import { fetchToCache, ZshInstallCanceled } from './download.js';
+import { gitstatusdCacheName, gitstatusdFor, gitstatusdUrl, P10K_INSTALL_INFO, readTarGzEntry, sha256Of } from './gitstatus.js';
 
 export { ZshInstallCanceled };
 import {
@@ -144,6 +145,33 @@ export async function installZsh(
     zshArchive = file.path;
   }
 
+  // powerlevel10k downloads gitstatusd on its first start, which hangs on a server without
+  // internet. The one it would download is brought along; if there is none, its git
+  // status is switched off instead.
+  let gitstatusd: { path: string; plugin: string; file: string } | undefined;
+  let gitstatusOff: string | null = null;
+  const p10k = archives.find((a) => a.spec.repo.toLowerCase() === 'powerlevel10k');
+  if (p10k) {
+    checkCanceled(signal);
+    report('download', 'gitstatusd');
+    try {
+      const info = readTarGzEntry(await readFile(p10k.path), P10K_INSTALL_INFO);
+      if (!info) throw new Error(`${p10k.spec.owner}/${p10k.spec.repo} has no ${P10K_INSTALL_INFO}`);
+      const release = gitstatusdFor(info.toString('utf-8'), facts.os, facts.arch);
+      if (!release) throw new Error(`there is no ready-made gitstatusd for ${facts.os} ${facts.arch}`);
+      const dest = join(cache, 'gitstatusd', ...gitstatusdCacheName(release).split('/'));
+      const file = await fetchToCache(gitstatusdUrl(release), dest, { refresh: false, label: 'gitstatusd', signal }, options.fetchImpl);
+      if ((await sha256Of(file.path)) !== release.sha256) {
+        await rm(file.path, { force: true });
+        throw new Error('the gitstatusd download does not match the checksum powerlevel10k expects');
+      }
+      gitstatusd = { path: file.path, plugin: p10k.spec.name, file: release.file };
+    } catch (err) {
+      if (signal?.aborted) throw new ZshInstallCanceled();
+      gitstatusOff = (err as Error).message;
+    }
+  }
+
   checkCanceled(signal);
   const local = await mkdtemp(join(tmpdir(), 'remoty-zsh-'));
   let staged: string | undefined;
@@ -155,11 +183,17 @@ export async function installZsh(
       homeSources.set('.p10k.zsh', lf);
     }
     const staging = stagingDir(facts.home);
-    await writeFile(join(local, 'zshrc'), finalZshrc(profile.zshrc, p10kConfig !== undefined));
+    await writeFile(join(local, 'zshrc'), finalZshrc(profile.zshrc, p10kConfig !== undefined, gitstatusOff !== null));
     await writeFile(join(local, 'plugins.zsh'), pluginLoader(plugins, theme));
     await writeFile(
       join(local, 'install.sh'),
-      installScript({ staging, bundledZsh: zshArchive !== undefined, setDefaultShell: options.setDefaultShell, homeFiles })
+      installScript({
+        staging,
+        bundledZsh: zshArchive !== undefined,
+        setDefaultShell: options.setDefaultShell,
+        homeFiles,
+        gitstatusd: gitstatusd && { plugin: gitstatusd.plugin, file: gitstatusd.file }
+      })
     );
 
     report('upload');
@@ -189,6 +223,10 @@ export async function installZsh(
         report('upload', 'zsh');
         await put(sftp, zshArchive, `${staging}/zsh.tar.gz`, signal);
       }
+      if (gitstatusd) {
+        report('upload', 'gitstatusd');
+        await put(sftp, gitstatusd.path, `${staging}/gitstatusd.tar.gz`, signal);
+      }
       for (const f of homeFiles) await put(sftp, homeSources.get(f)!, `${staging}/home/${f}`, signal);
     } finally {
       signal?.removeEventListener('abort', stopUpload);
@@ -205,7 +243,8 @@ export async function installZsh(
       throw new Error(`installing failed on the server: ${why}`);
     }
     staged = undefined;
-    return { ...parseInstallOutput(run.stdout ?? run.output), bundledZsh: zshArchive !== undefined, offlineCopies };
+    const outcome = parseInstallOutput(run.stdout ?? run.output);
+    return { ...outcome, gitstatusOff: outcome.gitstatusOff ?? gitstatusOff, bundledZsh: zshArchive !== undefined, offlineCopies };
   } catch (err) {
     if (staged !== undefined && signal?.aborted) {
       await session.runShell(sh(`rm -rf ${shellQuote(staged)}`)).catch(() => undefined);
