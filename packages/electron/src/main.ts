@@ -17,6 +17,7 @@ import { registerRemoteDesktopIpc } from './ipc/remoteDesktop.js';
 import { closeVnc, registerVncIpc } from './ipc/vnc.js';
 import { registerSettingsIpc } from './ipc/settings.js';
 import { registerSftpIpc } from './ipc/sftp.js';
+import { registerSudoIpc } from './ipc/sudo.js';
 import { registerSystemIpc } from './ipc/system.js';
 import { registerTerminalIpc } from './ipc/terminal.js';
 import { clearUpdateSplash } from './core/updateSplash.js';
@@ -195,6 +196,7 @@ app.whenReady().then(async () => {
   registerSystemIpc(ipcMain);
   registerTerminalIpc(ipcMain, state);
   registerSftpIpc(ipcMain, state);
+  registerSudoIpc(ipcMain, state);
   registerKeySetupIpc(ipcMain, state);
   registerZshIpc(ipcMain, state);
   registerUpdateIpc(ipcMain, state);

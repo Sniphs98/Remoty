@@ -22,6 +22,9 @@ import type {
   GitHubWorkflowDto,
   GitHubWorkflowInputDto,
   FileEntryDto,
+  SudoInfoDto,
+  SudoOpDto,
+  SudoResultDto,
   AutomationDto,
   ConnectionImportDecisionsDto,
   ConnectionImportPreviewDto,
@@ -206,6 +209,49 @@ export async function sftpReadFile(sessionId: number, path: string): Promise<str
 export async function sftpWriteFile(sessionId: number, path: string, content: string): Promise<void> {
   const res = await commands.sftpWriteFile(sessionId, path, content);
   if (res.status === 'error') throw new Error(res.error.message);
+}
+
+/** What a sudo prompt for `hostName` can use without asking: a password remembered
+ *  for the host, or its 1Password reference. */
+export async function sudoInfo(hostName: string): Promise<SudoInfoDto> {
+  const res = await commands.sudoInfo(hostName);
+  if (res.status === 'error') throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Drop the sudo password remembered for `hostName`. */
+export async function sudoForget(hostName: string): Promise<void> {
+  const res = await commands.sudoForget(hostName);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
+/** Run `script` as root on `hostName` (`sh -c <script> sh <args…>` under sudo; values
+ *  go in `args` as `"$1"`…, never into the script). `password` null means use the
+ *  remembered one, the host's 1Password reference, or none (`sudo -n`). */
+export async function sudoRun(
+  hostName: string,
+  script: string,
+  args: string[],
+  password: string | null,
+  remember: boolean
+): Promise<SudoResultDto> {
+  const res = await commands.sudoRun(hostName, script, args, password, remember);
+  if (res.status === 'error') throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Run an SFTP action the server refused again as root, through sudo. `password` null
+ *  means use the remembered one, the host's 1Password reference, or none (`sudo -n`). */
+export async function sftpSudo(
+  sessionId: number,
+  hostName: string,
+  op: SudoOpDto,
+  password: string | null,
+  remember: boolean
+): Promise<SudoResultDto> {
+  const res = await commands.sftpSudo(sessionId, hostName, op, password, remember);
+  if (res.status === 'error') throw new Error(res.error.message);
+  return res.data;
 }
 
 /** Close an SFTP session and its connection. Idempotent for an already-closed id. */

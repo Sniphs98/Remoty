@@ -17,11 +17,13 @@
   import { isEditableFile, languageForFile } from './fileEdit';
   import { formFromHost, formToInput } from './hostForm';
   import { pastedPath } from './pathClipboard';
-  import type { FileEntryDto, AutomationDto, SnippetDto } from '$lib/bindings';
+  import type { FileEntryDto, AutomationDto, SnippetDto, SudoOpDto } from '$lib/bindings';
+  import { askSudo } from '$lib/stores/sudo';
+  import { describeSudoOp, leftoverMessage } from './sftpSudo';
   import { get } from 'svelte/store';
   import { sessions, type Session } from '$lib/stores/sessions';
   import { hosts } from '$lib/stores/hosts';
-  import { sftp, markedEntries, formatBytes, type Pane, type PaneSide, type PendingOp } from '$lib/stores/sftp';
+  import { sftp, markedEntries, formatBytes, mergeRefresh, type Pane, type PaneSide, type PendingOp } from '$lib/stores/sftp';
   import { canCut, pasteLabel, pastePlan, type FileClip } from './sftpClipboard';
   import PathBar from './PathBar.svelte';
   import { baseName, rememberPath } from './pathSuggestions';
@@ -43,6 +45,7 @@
     sftpPreview,
     sftpReadFile,
     sftpWriteFile,
+    sftpSudo,
     listLocalDir,
     previewLocalFile,
     readLocalFile,
@@ -486,6 +489,38 @@
     if (target === 'remote' || target === 'both') refreshRemote(view.remote.path);
   });
 
+  // Actions the server refused for lack of rights: once the batch has drained, offer to
+  // run them as root in the app's sudo dialog (stores/sudo.ts). Whatever it doesn't
+  // finish stays as the tab's error.
+  let askingSudo = false;
+  $effect(() => {
+    const id = backendId;
+    if (id == null || !view || askingSudo || view.denied.length === 0) return;
+    if (view.pending.length > 0 || outbox.length > 0) return;
+    const denied = view.denied;
+    const hostName = session.hostName;
+    askingSudo = true;
+    void askSudo({
+      hostName,
+      actions: denied.map((d) => ({
+        ...describeSudoOp(d.sudo),
+        run: (password, remember) => sftpSudo(id, hostName, d.sudo, password, remember)
+      })),
+      alternative: { label: 'Open terminal', onSelect: () => (showTerminal = true) }
+    }).then((outcome) => {
+      askingSudo = false;
+      const notDone = outcome.states.filter((s) => s.status !== 'done');
+      const lastFailure = [...outcome.states].reverse().find((s) => s.status === 'failed')?.message;
+      const refresh = denied.reduce<PaneSide | 'both' | undefined>((r, d) => mergeRefresh(r, d.refresh), undefined);
+      sftp.resolveDenied(
+        id,
+        denied.map((d) => d.opId),
+        leftoverMessage(notDone.length, lastFailure ?? (outcome.canceled ? undefined : denied[0]?.error)),
+        outcome.states.some((s) => s.status === 'done') ? refresh : undefined
+      );
+    });
+  });
+
   // The path bars: where to go (typed or picked), and the folders visited lately — this
   // computer's apart from the server's (the left pane can show either).
   let recentPaths = $state<{ local: string[]; host: string[] }>({ local: [], host: [] });
@@ -663,7 +698,7 @@
 
   /** One op of a batch: what it is, the path it writes (its conflict key), and how to
    *  send it once the queue lets it start. */
-  type BatchOp = Pick<PendingOp, 'kind' | 'name' | 'refresh' | 'key'> & {
+  type BatchOp = Pick<PendingOp, 'kind' | 'name' | 'refresh' | 'key' | 'sudo'> & {
     send: (sessionId: number, opId: number) => Promise<void>;
   };
 
@@ -690,6 +725,7 @@
       name,
       refresh: 'remote',
       key: opKey('remote', dest),
+      sudo: { kind: 'upload', local: localPath, remote: dest },
       send: (sid, opId) => sftpUpload(sid, localPath, dest, opId)
     };
   }
@@ -752,6 +788,7 @@
                   name: entry.name,
                   refresh: 'both',
                   key: opKey('remote', entry.path),
+                  sudo: { kind: 'rename', from: entry.path, to: dest },
                   send: (sid, opId) => sftpRename(sid, entry.path, dest, opId)
                 }
               : {
@@ -759,6 +796,7 @@
                   name: entry.name,
                   refresh: 'both',
                   key: opKey('remote', dest),
+                  sudo: { kind: 'copy', from: entry.path, to: dest },
                   send: (sid, opId) => sftpCopy(sid, entry.path, dest, opId)
                 }
           ];
@@ -809,6 +847,7 @@
           name: entry.name,
           refresh: 'remote',
           key: opKey('remote', entry.path),
+          sudo: { kind: 'delete', path: entry.path },
           send: (sid, opId) => sftpDelete(sid, entry.path, opId)
         })
       )
@@ -862,14 +901,30 @@
     const editing = fileEditor;
     if (id == null || !editing || !view) return;
     if (editing.side === 'local' && leftHost) {
-      await sftpWriteFile(id, editing.path, content);
+      await writeRemoteFile(id, editing.path, content);
       refreshLeft(leftPane.path);
     } else if (editing.side === 'remote') {
-      await sftpWriteFile(id, editing.path, content);
+      await writeRemoteFile(id, editing.path, content);
       refreshRemote(view.remote.path);
     } else {
       await writeLocalFile(editing.path, content);
       void refreshLocal(view.local.path);
+    }
+  }
+
+  /** Saves a remote file from the editor; when the server refuses for lack of rights,
+   *  offers to save it as root (the app's sudo dialog) and only fails if that doesn't. */
+  async function writeRemoteFile(id: number, path: string, content: string): Promise<void> {
+    try {
+      await sftpWriteFile(id, path, content);
+    } catch (err) {
+      if (!/permission denied/i.test(errMsg(err))) throw err;
+      const op: SudoOpDto = { kind: 'write', path, content };
+      const outcome = await askSudo({
+        hostName: session.hostName,
+        actions: [{ ...describeSudoOp(op), run: (password, remember) => sftpSudo(id, session.hostName, op, password, remember) }]
+      });
+      if (outcome.states[0]?.status !== 'done') throw err;
     }
   }
 
@@ -1121,6 +1176,7 @@
         kind: 'mkdir',
         refresh: 'remote',
         key: opKey('remote', dest),
+        sudo: { kind: 'mkdir', path: dest },
         send: (sid, opId) => sftpMkdir(sid, dest, opId)
       });
     } else if (prompt.target) {
@@ -1129,6 +1185,7 @@
         kind: 'rename',
         refresh: 'remote',
         key: opKey('remote', from),
+        sudo: { kind: 'rename', from, to: dest },
         send: (sid, opId) => sftpRename(sid, from, dest, opId)
       });
     }
@@ -1398,8 +1455,23 @@
         </div>
       </div>
     {:else if view.error}
-      <div class="shrink-0 border-t border-default px-4 py-2 text-xs text-status-crit">
-        {view.error}
+      <!-- A failed action — kept clearly visible (tinted, with an icon) until dismissed
+           or the next action starts. Lack of rights gets the sudo dialog instead. -->
+      <div
+        class="flex shrink-0 items-start gap-2.5 border-t border-[color-mix(in_srgb,var(--status-crit)_40%,transparent)] bg-[color-mix(in_srgb,var(--status-crit)_12%,transparent)] px-4 py-2.5 text-sm text-status-crit"
+        role="alert"
+      >
+        <span class="mt-0.5 shrink-0"><Icon name="shield" size={14} /></span>
+        <span class="min-w-0 flex-1 select-text break-words">{view.error}</span>
+        <button
+          type="button"
+          class="grid h-6 w-6 shrink-0 place-items-center rounded-md transition hover:bg-[color-mix(in_srgb,var(--status-crit)_20%,transparent)]"
+          title="Dismiss"
+          aria-label="Dismiss"
+          onclick={() => backendId != null && sftp.clearError(backendId)}
+        >
+          <Icon name="close" size={12} />
+        </button>
       </div>
     {/if}
 

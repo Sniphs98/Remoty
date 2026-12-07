@@ -98,6 +98,30 @@ export const commands = {
   async sftpWriteFile(sessionId: number, path: string, content: string): Promise<Result<null, CommandError>> {
     return call('sftp_write_file', sessionId, path, content);
   },
+  async sudoInfo(hostName: string): Promise<Result<SudoInfoDto, CommandError>> {
+    return call('sudo_info', hostName);
+  },
+  async sudoForget(hostName: string): Promise<Result<null, CommandError>> {
+    return call('sudo_forget', hostName);
+  },
+  async sudoRun(
+    hostName: string,
+    script: string,
+    args: string[],
+    password: string | null,
+    remember: boolean
+  ): Promise<Result<SudoResultDto, CommandError>> {
+    return call('sudo_run', hostName, script, args, password, remember);
+  },
+  async sftpSudo(
+    sessionId: number,
+    hostName: string,
+    op: SudoOpDto,
+    password: string | null,
+    remember: boolean
+  ): Promise<Result<SudoResultDto, CommandError>> {
+    return call('sftp_sudo', sessionId, hostName, op, password, remember);
+  },
   async sftpClose(sessionId: number): Promise<Result<null, CommandError>> {
     return call('sftp_close', sessionId);
   },
@@ -606,6 +630,8 @@ export type HostDto = {
   passwordRef?: string | null;
   /** A 1Password reference the port is read from at connect time. */
   portRef?: string | null;
+  /** A 1Password reference to the sudo password, for SFTP actions retried as root. */
+  sudoPasswordRef?: string | null;
   /** The jump host(s) it connects through (ProxyJump), if any. */
   proxyJump?: string | null;
 };
@@ -630,6 +656,8 @@ export type HostInputDto = {
   passwordRef?: string | null;
   /** A 1Password reference the port is read from at connect time. */
   portRef?: string | null;
+  /** A 1Password reference to the sudo password, for SFTP actions retried as root. */
+  sudoPasswordRef?: string | null;
 };
 /** Host origin. */
 export type HostSourceDto = 'sshConfig' | 'manual';
@@ -870,7 +898,21 @@ export type SftpDirListed = { sessionId: number; path: string; entries: FileEntr
 /** An SFTP operation reported a failure. */
 export type SftpDisconnected = { sessionId: number; reason: string };
 /** A mutating SFTP op (upload/download/mkdir/rename/delete) finished. */
-export type SftpOpDone = { sessionId: number; opId?: number; ok: boolean; error?: string | null };
+/** `denied`: the server refused for lack of rights — the SFTP tab offers sudo. */
+export type SftpOpDone = { sessionId: number; opId?: number; ok: boolean; error?: string | null; denied?: boolean };
+/** One SFTP action to run again as root (`sftp_sudo`). */
+export type SudoOpDto =
+  | { kind: 'rename'; from: string; to: string }
+  | { kind: 'copy'; from: string; to: string }
+  | { kind: 'delete'; path: string }
+  | { kind: 'mkdir'; path: string }
+  | { kind: 'upload'; local: string; remote: string }
+  | { kind: 'write'; path: string; content: string };
+/** How a sudo retry went: `password` (one is needed), `badPassword`, `notAllowed`
+ *  (no sudo for this user here), or `failed` (the action itself failed). */
+export type SudoResultDto = { ok: true } | { ok: false; reason: 'password' | 'badPassword' | 'notAllowed' | 'failed'; message: string };
+/** What the sudo dialog can use without asking: a remembered password, a 1Password reference. */
+export type SudoInfoDto = { remembered: boolean; onePassword: boolean };
 /** Raw PTY output bytes for a terminal session. */
 export type TerminalBytes = number[];
 /** A terminal session's remote shell exited or its connection dropped. */

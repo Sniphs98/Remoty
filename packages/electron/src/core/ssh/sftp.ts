@@ -4,6 +4,7 @@ import type { SFTPWrapper } from 'ssh2';
 
 import type { Host } from './client.js';
 import { SshSession } from './session.js';
+import { isPermissionDenied, runSudo, sudoScript, type SudoOp, type SudoResult } from './sudo.js';
 
 /**
  * SFTP file manager operations. Ported from
@@ -163,8 +164,14 @@ export class SftpManager {
   async delete(path: string): Promise<void> {
     try {
       await new Promise<void>((resolve, reject) => this.sftp.unlink(path, (err) => (err ? reject(err) : resolve())));
-    } catch {
-      await new Promise<void>((resolve, reject) => this.sftp.rmdir(path, (err) => (err ? reject(err) : resolve())));
+    } catch (unlinkErr) {
+      try {
+        await new Promise<void>((resolve, reject) => this.sftp.rmdir(path, (err) => (err ? reject(err) : resolve())));
+      } catch (rmdirErr) {
+        // A file in a folder the user can't write fails the unlink as denied, and the
+        // rmdir then only as "not a directory" — report the reason that matters.
+        throw isPermissionDenied(unlinkErr) && !isPermissionDenied(rmdirErr) ? unlinkErr : rmdirErr;
+      }
     }
   }
 
@@ -219,6 +226,36 @@ export class SftpManager {
     await new Promise<void>((resolve, reject) =>
       this.sftp.writeFile(path, Buffer.from(content, 'utf-8'), (err) => (err ? reject(err) : resolve()))
     );
+  }
+
+  /** Runs `op` again as root through `sudo` over an exec channel, after SFTP refused
+   *  it as the user (see sudo.ts). `password` goes to sudo's stdin; without one,
+   *  `sudo -n` is tried. An upload or editor save is staged first to a private temp
+   *  file (`mktemp`, as the user), then copied into place by root and removed. */
+  async sudo(op: SudoOp, password: string | undefined): Promise<SudoResult> {
+    let staged: string | undefined;
+    try {
+      if (op.kind === 'upload' || op.kind === 'write') {
+        staged = (await this.sshSession.runCommandChecked('mktemp')).trim();
+        if (!staged.startsWith('/')) throw new Error('could not create a temp file on the host');
+        if (op.kind === 'upload') {
+          guardTransferPaths(op.local, op.remote, 'source');
+          const target = staged;
+          await new Promise<void>((resolve, reject) => this.sftp.fastPut(op.local, target, (err) => (err ? reject(err) : resolve())));
+        } else {
+          await this.writeFile(staged, op.content);
+        }
+      }
+      const { script, args } = sudoScript(op, staged);
+      return await runSudo(this.sshSession, script, args, password, COPY_TIMEOUT_MS);
+    } catch (err) {
+      return { ok: false, reason: 'failed', message: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (staged !== undefined) {
+        const tmp = staged;
+        this.sftp.unlink(tmp, () => {});
+      }
+    }
   }
 
   /** Closes the SFTP channel and gives the connection back — which stays up

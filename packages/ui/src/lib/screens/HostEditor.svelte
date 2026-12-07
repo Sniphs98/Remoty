@@ -225,7 +225,21 @@
           {/if}
         </div>
 
-        {#if fields.hostnameFrom1P || fields.userFrom1P || fields.portFrom1P || fields.passwordFrom1P || fields.defaultPathFrom1P}
+        <label class={label}>
+          <span>sudo password <span class="text-faint">(1Password, optional)</span></span>
+          <input
+            bind:value={fields.sudoPasswordRef}
+            class="{field} font-mono"
+            placeholder="op://Servers/web-1/sudo-password"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <span class="block font-normal text-faint">
+            Used when an action needs root, e.g. moving a file in SFTP without the rights. Empty: you're asked each time.
+          </span>
+        </label>
+
+        {#if fields.hostnameFrom1P || fields.userFrom1P || fields.portFrom1P || fields.passwordFrom1P || fields.defaultPathFrom1P || fields.sudoPasswordRef.trim()}
           <p class="-mt-2.5 text-xs text-faint">
             Fields marked 1Password take a secret reference and are read from 1Password when connecting (needs the
             1Password CLI). In 1Password: right-click a field → Copy Secret Reference.

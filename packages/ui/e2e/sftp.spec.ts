@@ -18,10 +18,10 @@ const HOSTS = [
 
 async function boot(
   page: Page,
-  opts: { webOneDefaultPath?: string; gpu?: boolean; varFiles?: number } = {}
+  opts: { webOneDefaultPath?: string; gpu?: boolean; varFiles?: number; denyWrites?: boolean } = {}
 ): Promise<void> {
   await page.addInitScript(
-    ({ hosts, webOneDefaultPath, gpu, varFiles }) => {
+    ({ hosts, webOneDefaultPath, gpu, varFiles, denyWrites }) => {
       const win = window as unknown as Record<string, unknown>;
       // These tests read terminal text back from xterm's DOM renderer; with GPU
       // rendering on, it is drawn into a canvas instead.
@@ -148,6 +148,10 @@ async function boot(
             case 'sftp_delete': {
               const [sessionId, path, opId] = args as [number, string, number];
               sftpCalls.push(`delete ${path}`);
+              if (denyWrites) {
+                setTimeout(() => fire('sftp-op-done', { sessionId, opId, ok: false, error: 'Permission denied', denied: true }), 0);
+                return Promise.resolve(null);
+              }
               const dir = parentOf(path);
               remote[dir] = (remote[dir] ?? []).filter((e) => e.path !== path);
               setTimeout(() => fire('sftp-op-done', { sessionId, opId, ok: true }), 0);
@@ -202,6 +206,18 @@ async function boot(
             }
             case 'sftp_close':
               return Promise.resolve(null);
+            // The sudo retry: "letmein" is the host's sudo password.
+            case 'sudo_info':
+              return Promise.resolve({ remembered: false, onePassword: false });
+            case 'sftp_sudo': {
+              const [, , op, password] = args as [number, string, { kind: string; path: string }, string | null];
+              sftpCalls.push(`sudo ${op.kind} ${op.path} ${password ?? '-'}`);
+              if (password === null) return Promise.resolve({ ok: false, reason: 'password', message: 'sudo needs a password on this host.' });
+              if (password !== 'letmein') return Promise.resolve({ ok: false, reason: 'badPassword', message: 'Wrong sudo password.' });
+              const dir = parentOf(op.path);
+              remote[dir] = (remote[dir] ?? []).filter((e) => e.path !== op.path);
+              return Promise.resolve({ ok: true });
+            }
             case 'save_host':
               win.__savedHost = args[0];
               return Promise.resolve(null);
@@ -257,7 +273,13 @@ async function boot(
         getPathForFile: () => ''
       };
     },
-    { hosts: HOSTS, webOneDefaultPath: opts.webOneDefaultPath, gpu: opts.gpu ?? false, varFiles: opts.varFiles ?? 0 }
+    {
+      hosts: HOSTS,
+      webOneDefaultPath: opts.webOneDefaultPath,
+      gpu: opts.gpu ?? false,
+      varFiles: opts.varFiles ?? 0,
+      denyWrites: opts.denyWrites ?? false
+    }
   );
 
   await page.goto('/');
@@ -1119,4 +1141,50 @@ test('cut, copy and paste from the right-click menu — on the server, and from 
   // On this computer there's no Cut (it would have to delete here after an upload).
   await localPane.getByTitle('notes.txt').click({ button: 'right' });
   await expect(menu.getByRole('menuitem', { name: 'Cut' })).toBeDisabled();
+});
+
+test('a delete the server refuses for lack of rights offers sudo, and retries with the password', async ({ page }) => {
+  await boot(page, { denyWrites: true });
+  await page.getByTitle('files on web-1').click();
+  const remotePane = page.getByRole('region', { name: 'web-1' });
+  await expect(remotePane.getByText('config.yml')).toBeVisible();
+
+  await remotePane.getByTitle('config.yml').click({ button: 'right' });
+  await page.getByRole('menu').getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('dialog', { name: 'Delete' }).getByRole('button', { name: 'Delete', exact: true }).click();
+
+  // Not a line at the bottom: a dialog in the middle, naming what was refused.
+  const dialog = page.getByRole('dialog', { name: 'Permission denied' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('Delete “config.yml”')).toBeVisible();
+
+  // A wrong password keeps it open, says so, and empties the field.
+  const field = dialog.getByLabel('sudo password for web-1');
+  await expect(field).toBeFocused();
+  await field.fill('nope');
+  await dialog.getByRole('button', { name: 'Run with sudo' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('Wrong sudo password.');
+  await expect(field).toHaveValue('');
+
+  await field.fill('letmein');
+  await dialog.getByRole('button', { name: 'Run with sudo' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(remotePane.getByText('config.yml')).toHaveCount(0);
+  const calls = await page.evaluate(() => (window as unknown as { __sftpCalls: string[] }).__sftpCalls);
+  expect(calls.filter((c) => c.startsWith('sudo'))).toEqual(['sudo delete /config.yml nope', 'sudo delete /config.yml letmein']);
+});
+
+test('canceling the sudo dialog leaves a clear error in the tab', async ({ page }) => {
+  await boot(page, { denyWrites: true });
+  await page.getByTitle('files on web-1').click();
+  const remotePane = page.getByRole('region', { name: 'web-1' });
+  await remotePane.getByTitle('config.yml').click({ button: 'right' });
+  await page.getByRole('menu').getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('dialog', { name: 'Delete' }).getByRole('button', { name: 'Delete', exact: true }).click();
+
+  const dialog = page.getByRole('dialog', { name: 'Permission denied' });
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('alert')).toContainText('Permission denied — 1 action was not done.');
+  await expect(remotePane.getByText('config.yml')).toBeVisible();
 });

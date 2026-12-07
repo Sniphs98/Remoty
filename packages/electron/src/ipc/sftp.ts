@@ -2,6 +2,8 @@ import type { IpcMain } from 'electron';
 
 import { listLocalDir, previewLocalFile, readLocalFile, writeLocalFile, SftpManager } from '../core/ssh/sftp.js';
 import { resolveReference } from '../core/secrets/onePassword.js';
+import { isPermissionDenied, type SudoOp, type SudoResult } from '../core/ssh/sudo.js';
+import { sudoPasswords } from './sudo.js';
 import { toCommandError } from '../dto.js';
 import type { GuiState } from '../state/guiState.js';
 
@@ -59,7 +61,7 @@ export function registerSftpIpc(ipcMain: IpcMain, state: GuiState): void {
     manager
       .upload(local, remote, (done, total) => state.emit('transfer-progress', { sessionId, transferId, opId, done, total }))
       .then(() => state.emit('sftp-op-done', { sessionId, opId, ok: true }))
-      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message }));
+      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message, denied: isPermissionDenied(err) }));
   });
 
   ipcMain.handle('sftp_download', (_event, sessionId: number, local: string, remote: string, opId?: number) => {
@@ -78,7 +80,7 @@ export function registerSftpIpc(ipcMain: IpcMain, state: GuiState): void {
     manager
       .mkdir(path)
       .then(() => state.emit('sftp-op-done', { sessionId, opId, ok: true }))
-      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message }));
+      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message, denied: isPermissionDenied(err) }));
   });
 
   ipcMain.handle('sftp_rename', (_event, sessionId: number, from: string, to: string, opId?: number) => {
@@ -87,7 +89,7 @@ export function registerSftpIpc(ipcMain: IpcMain, state: GuiState): void {
     manager
       .rename(from, to)
       .then(() => state.emit('sftp-op-done', { sessionId, opId, ok: true }))
-      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message }));
+      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message, denied: isPermissionDenied(err) }));
   });
 
   ipcMain.handle('sftp_copy', (_event, sessionId: number, from: string, to: string, opId?: number) => {
@@ -96,7 +98,7 @@ export function registerSftpIpc(ipcMain: IpcMain, state: GuiState): void {
     manager
       .copy(from, to)
       .then(() => state.emit('sftp-op-done', { sessionId, opId, ok: true }))
-      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message }));
+      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message, denied: isPermissionDenied(err) }));
   });
 
   ipcMain.handle('sftp_delete', (_event, sessionId: number, path: string, opId?: number) => {
@@ -105,7 +107,7 @@ export function registerSftpIpc(ipcMain: IpcMain, state: GuiState): void {
     manager
       .delete(path)
       .then(() => state.emit('sftp-op-done', { sessionId, opId, ok: true }))
-      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message }));
+      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message, denied: isPermissionDenied(err) }));
   });
 
   ipcMain.handle('sftp_read_file', async (_event, sessionId: number, path: string) => {
@@ -143,6 +145,19 @@ export function registerSftpIpc(ipcMain: IpcMain, state: GuiState): void {
         // (`if let Ok(content) = ...`), not surfaced as an error event.
       });
   });
+
+  // Runs one refused action again as root (core/ssh/sudo.ts), with the password the
+  // app-wide store picks (ipc/sudo.ts). Resolves with the outcome rather than rejecting,
+  // so the dialog can tell a wrong password from a failed action.
+  ipcMain.handle(
+    'sftp_sudo',
+    async (_event, sessionId: number, hostName: string, op: SudoOp, password: string | null, remember: boolean): Promise<SudoResult> => {
+      const manager = state.getSftp(sessionId);
+      const host = state.hostByName(hostName);
+      if (manager === undefined || host === undefined) return { ok: false, reason: 'failed', message: 'SFTP session is no longer open' };
+      return sudoPasswords.run(host, password, remember, (pw) => manager.sudo(op, pw));
+    }
+  );
 
   ipcMain.handle('sftp_close', (_event, sessionId: number) => {
     state.closeSftp(sessionId);
