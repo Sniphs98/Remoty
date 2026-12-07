@@ -38,9 +38,18 @@ while IFS= read -r path; do
   esac
 
   # Content scan for private keys; skip this guard's own sources, which must
-  # spell the marker out.
+  # spell the marker out, and these reviewed exceptions (exact paths, no globs —
+  # approved by the repo owner for the post-quantum key work, PR #138):
+  #  - pqKey.ts / pqKey.test.ts: the code that writes newly generated keys in
+  #    OpenSSH format, and its test — no key material, only the PEM armour.
+  #  - testSupport/mldsaVectors.ts: a public OpenSSH test key from
+  #    golang.org/x/crypto/ssh testdata (not a secret; used for interop tests).
+  #  - patches/ssh2+1.17.0.patch: unchanged ssh2 context lines holding ssh2's
+  #    own key-parsing regex.
   case $path in
     scripts/hygiene-guard.sh | scripts/hygiene-guard.test.sh) ;;
+    packages/electron/src/core/ssh/pqKey.ts | packages/electron/src/core/ssh/pqKey.test.ts) ;;
+    packages/electron/src/testSupport/mldsaVectors.ts | patches/ssh2+1.17.0.patch) ;;
     *)
       if [ -f "$path" ] && LC_ALL=C grep -Iq -e "$key_marker" -- "$path" 2>/dev/null; then
         violations+=("embedded private key: $path")

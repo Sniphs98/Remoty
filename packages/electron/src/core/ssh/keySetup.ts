@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -7,6 +7,8 @@ import { promisify } from 'node:util';
 
 import type { Host } from './client.js';
 import { connectBudgetMs, SshSession } from './session.js';
+import { acceptsMldsaKeys } from './keyExchange.js';
+import { generateMldsaEd25519Key, MLDSA44_ED25519 } from './pqKey.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -34,7 +36,7 @@ export type KeySetupStep = 'generateKey' | 'copyPublicKey' | 'verifyKeyAuth' | '
 export const ALL_STEPS: KeySetupStep[] = ['generateKey', 'copyPublicKey', 'verifyKeyAuth', 'disablePassword', 'reloadSshd', 'finalCheck'];
 
 const STEP_DESCRIPTIONS: Record<KeySetupStep, string> = {
-  generateKey: 'Generating Ed25519 key pair',
+  generateKey: 'Generating key pair',
   copyPublicKey: 'Copying public key to server',
   verifyKeyAuth: 'Verifying key authentication',
   disablePassword: 'Disabling password authentication',
@@ -133,13 +135,31 @@ export interface KeyPairPaths {
   publicKeyPath: string;
 }
 
-/** Generates an Ed25519 SSH key pair via the system `ssh-keygen` (ensures
- *  OpenSSH format) and writes it to `~/.ssh`. Reuses an existing pair for
- *  the same host rather than regenerating. Private key 0600, `.ssh` 0700
- *  (non-Windows). */
-export async function generateKeyPair(hostName: string): Promise<KeyPairPaths> {
+/** The kinds of key Remoty generates: post-quantum ML-DSA-44 + Ed25519 where the
+ *  server takes it (OpenSSH 10.6+), Ed25519 everywhere else. */
+export type KeyKind = 'ed25519' | 'mldsa44-ed25519';
+
+/** The key types a public key line may have to be installed by Remoty. */
+const INSTALLABLE_KEY_PREFIXES = ['ssh-ed25519 ', 'ssh-rsa ', 'ecdsa-sha2-', `${MLDSA44_ED25519} `];
+
+/** Whether `line` starts with a key type Remoty installs. */
+export function isInstallableKeyLine(line: string): boolean {
+  return INSTALLABLE_KEY_PREFIXES.some((p) => line.startsWith(p));
+}
+
+/** The key kind to generate for a server that announced `info`. */
+export function keyKindFor(info: Parameters<typeof acceptsMldsaKeys>[0]): KeyKind {
+  return acceptsMldsaKeys(info) === 'yes' ? 'mldsa44-ed25519' : 'ed25519';
+}
+
+/** Generates an SSH key pair and writes it to `~/.ssh`: Ed25519 via the system
+ *  `ssh-keygen` (ensures OpenSSH format), ML-DSA-44 + Ed25519 in-process
+ *  (`pqKey.ts` — few installed `ssh-keygen`s know it yet). Reuses an existing
+ *  pair for the same host and kind rather than regenerating. Private key 0600,
+ *  `.ssh` 0700 (non-Windows). */
+export async function generateKeyPair(hostName: string, kind: KeyKind = 'ed25519'): Promise<KeyPairPaths> {
   const sanitized = sanitizeHostname(hostName);
-  const keyFilename = `remoty_${sanitized}_ed25519`;
+  const keyFilename = `remoty_${sanitized}_${kind === 'ed25519' ? 'ed25519' : 'mldsa44_ed25519'}`;
   const sshDir = join(homedir(), '.ssh');
 
   await mkdir(sshDir, { recursive: true });
@@ -149,6 +169,14 @@ export async function generateKeyPair(hostName: string): Promise<KeyPairPaths> {
   const publicKeyPath = join(sshDir, `${keyFilename}.pub`);
 
   if (existsSync(privateKeyPath) && existsSync(publicKeyPath)) {
+    return { privateKeyPath, publicKeyPath };
+  }
+
+  if (kind === 'mldsa44-ed25519') {
+    const key = generateMldsaEd25519Key(`remoty-${hostName}`);
+    await writeFile(privateKeyPath, key.privateKey, { mode: 0o600 });
+    await writeFile(publicKeyPath, key.publicKey, { mode: 0o644 });
+    if (process.platform !== 'win32') await chmod(privateKeyPath, 0o600).catch(() => {});
     return { privateKeyPath, publicKeyPath };
   }
 
@@ -177,7 +205,7 @@ export function buildAuthorizedKeysCommand(rawPublicKey: string): string {
   if (publicKey.includes('\n') || publicKey.includes('\r') || publicKey.includes('\0')) {
     throw new Error('Public key file contains invalid characters');
   }
-  if (!publicKey.startsWith('ssh-ed25519 ') && !publicKey.startsWith('ssh-rsa ') && !publicKey.startsWith('ecdsa-sha2-')) {
+  if (!isInstallableKeyLine(publicKey)) {
     throw new Error('Public key file has unrecognized key type');
   }
   const escaped = publicKey.replaceAll("'", "'\\''");
@@ -330,51 +358,22 @@ async function setupKeyInternal(
   disablePasswordAuth: boolean,
   onProgress?: (step: KeySetupStep) => void
 ): Promise<string> {
-  // Step 1: generate key pair.
-  onProgress?.('generateKey');
-  let privateKeyPath: string;
-  let publicKeyPath: string;
-  try {
-    ({ privateKeyPath, publicKeyPath } = await generateKeyPair(host.name));
-    machine.stepResult('generateKey', undefined);
-  } catch (e) {
-    machine.stepResult('generateKey', new Error('Generation failed'));
-    throw e;
-  }
-
-  // Step 2: copy public key to server.
-  onProgress?.('copyPublicKey');
-  const publicKeyContent = (await readFile(publicKeyPath, 'utf-8')).trim();
-  if (publicKeyContent.includes('\n') || publicKeyContent.includes('\r') || publicKeyContent.includes('\0')) {
-    throw new Error('Public key file contains invalid characters');
-  }
-  if (!publicKeyContent.startsWith('ssh-ed25519 ') && !publicKeyContent.startsWith('ssh-rsa ') && !publicKeyContent.startsWith('ecdsa-sha2-')) {
-    throw new Error('Public key file has unrecognized key type');
-  }
-  const copyCmd = buildAuthorizedKeysCommand(publicKeyContent);
-  try {
-    await withTimeout(passwordSession.runCommand(copyCmd), STEP_TIMEOUT_MS);
-    machine.stepResult('copyPublicKey', undefined);
-  } catch (e) {
-    machine.stepResult('copyPublicKey', new Error('Copy failed'));
-    const reason = e instanceof KeySetupTimeout ? 'timeout' : (e as Error).message;
-    throw new Error(`Failed to copy public key to server: ${reason}`);
-  }
-
-  // Step 3: verify key authentication (CRITICAL).
-  onProgress?.('verifyKeyAuth');
-  const testHost: Host = { ...host, identityFile: privateKeyPath, password: undefined };
-  try {
-    const testSession = await withTimeout(SshSession.connect(testHost), verifyTimeoutMs);
-    testSession.disconnect();
-    machine.stepResult('verifyKeyAuth', undefined);
-  } catch (e) {
-    machine.stepResult('verifyKeyAuth', new Error('Verify failed'));
-    if (e instanceof KeySetupTimeout) {
-      throw new Error('Key authentication verification timed out. Password NOT disabled.');
+  // Steps 1-3, per key kind: the post-quantum one first where the server says it
+  // takes it, then Ed25519 should it turn the new key down after all (an admin
+  // can narrow `PubkeyAcceptedAlgorithms`). Nothing is lost by the extra try: the
+  // password session is untouched, and an unused line in authorized_keys is inert.
+  const kinds: KeyKind[] = keyKindFor(passwordSession.serverInfo()) === 'mldsa44-ed25519' ? ['mldsa44-ed25519', 'ed25519'] : ['ed25519'];
+  let privateKeyPath = '';
+  for (const [i, kind] of kinds.entries()) {
+    const last = i === kinds.length - 1;
+    try {
+      privateKeyPath = await installAndVerifyKey(host, passwordSession, verifyTimeoutMs, machine, kind, onProgress);
+      break;
+    } catch (e) {
+      if (last) throw e;
     }
-    throw new Error(`Key authentication verification failed: ${(e as Error).message}. Password NOT disabled.`);
   }
+  const privateKey = await readFile(privateKeyPath);
 
   // The user chose to keep password auth as-is — key auth is verified, so we're done.
   // Skip the sudo probe entirely; nothing below this needs it.
@@ -429,7 +428,7 @@ async function setupKeyInternal(
   // Step 6: final check — verify key still works after reload.
   onProgress?.('finalCheck');
   try {
-    const finalSession = await withTimeout(SshSession.connect(testHost), verifyTimeoutMs);
+    const finalSession = await withTimeout(SshSession.connectWithOnlyKey(host, privateKey), verifyTimeoutMs);
     finalSession.disconnect();
     machine.stepResult('finalCheck', undefined);
     return privateKeyPath;
@@ -440,6 +439,66 @@ async function setupKeyInternal(
     }
     throw new Error('Final verification failed after disabling password. Attempting rollback.');
   }
+}
+
+/** Steps 1-3 for one key kind: generate it, append its public key to the
+ *  server's authorized_keys over `passwordSession`, and prove it signs in on its
+ *  own. Returns the private key's path. Throws with the machine in `failedSafe`
+ *  — nothing on the server changed beyond one appended line. */
+async function installAndVerifyKey(
+  host: Host,
+  passwordSession: SshSession,
+  verifyTimeoutMs: number,
+  machine: KeySetupMachine,
+  kind: KeyKind,
+  onProgress?: (step: KeySetupStep) => void
+): Promise<string> {
+  // Step 1: generate key pair.
+  onProgress?.('generateKey');
+  let privateKeyPath: string;
+  let publicKeyPath: string;
+  try {
+    ({ privateKeyPath, publicKeyPath } = await generateKeyPair(host.name, kind));
+    machine.stepResult('generateKey', undefined);
+  } catch (e) {
+    machine.stepResult('generateKey', new Error('Generation failed'));
+    throw e;
+  }
+
+  // Step 2: copy public key to server.
+  onProgress?.('copyPublicKey');
+  const publicKeyContent = (await readFile(publicKeyPath, 'utf-8')).trim();
+  if (publicKeyContent.includes('\n') || publicKeyContent.includes('\r') || publicKeyContent.includes('\0')) {
+    throw new Error('Public key file contains invalid characters');
+  }
+  if (!isInstallableKeyLine(publicKeyContent)) {
+    throw new Error('Public key file has unrecognized key type');
+  }
+  const copyCmd = buildAuthorizedKeysCommand(publicKeyContent);
+  try {
+    await withTimeout(passwordSession.runCommand(copyCmd), STEP_TIMEOUT_MS);
+    machine.stepResult('copyPublicKey', undefined);
+  } catch (e) {
+    machine.stepResult('copyPublicKey', new Error('Copy failed'));
+    const reason = e instanceof KeySetupTimeout ? 'timeout' : (e as Error).message;
+    throw new Error(`Failed to copy public key to server: ${reason}`);
+  }
+
+  // Step 3: verify key authentication (CRITICAL) — with this key alone, so an
+  // agent or a default key file can't stand in for it.
+  onProgress?.('verifyKeyAuth');
+  try {
+    const testSession = await withTimeout(SshSession.connectWithOnlyKey(host, await readFile(privateKeyPath)), verifyTimeoutMs);
+    testSession.disconnect();
+    machine.stepResult('verifyKeyAuth', undefined);
+  } catch (e) {
+    machine.stepResult('verifyKeyAuth', new Error('Verify failed'));
+    if (e instanceof KeySetupTimeout) {
+      throw new Error('Key authentication verification timed out. Password NOT disabled.');
+    }
+    throw new Error(`Key authentication verification failed: ${(e as Error).message}. Password NOT disabled.`);
+  }
+  return privateKeyPath;
 }
 
 async function emergencyRollback(session: SshSession): Promise<void> {

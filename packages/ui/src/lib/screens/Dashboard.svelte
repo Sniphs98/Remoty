@@ -24,6 +24,9 @@
     deleteHost,
     reloadHosts,
     startKeySetup,
+    startKeyUpgrade,
+    hostKeyTypes,
+    keyUpgradeCheck,
     startZshInstall,
     refreshMetrics,
     unlockHost,
@@ -40,12 +43,15 @@
   import ConnectionImportDialog from './ConnectionImportDialog.svelte';
   import { importSummary } from './connectionImport';
   import Modal from '$lib/components/Modal.svelte';
+  import { keyNeedsUpgrade, keyTypeLabel, PQ_KEY_TYPE, upgradeVerdict } from './keyUpgrade';
+  import type { KeyUpgradeCheckDto } from '$lib/bindings';
 
   type Dialog =
     | { kind: 'add' }
     | { kind: 'edit'; host: HostDto }
     | { kind: 'delete'; host: HostDto }
     | { kind: 'keySetupConfirm'; host: HostDto }
+    | { kind: 'keyUpgradeConfirm'; host: HostDto }
     | { kind: 'zshConfirm'; host: HostDto }
     | { kind: 'newFolder' }
     | { kind: 'import'; preview: ConnectionImportPreviewDto };
@@ -54,6 +60,47 @@
   // Reset to the safer default (disable password login) each time the confirm dialog
   // opens, so a prior run's choice never silently carries over to a different host.
   let disablePasswordAuth = $state(true);
+
+  // Each host's key type (local key files only, no connection), so a card can say
+  // whether its key is post-quantum and offer the upgrade. Re-read when hosts change
+  // — a finished key setup or upgrade reloads them.
+  let keyTypes = $state<Record<string, string | null>>({});
+  $effect(() => {
+    void $hosts;
+    hostKeyTypes().then(
+      (types) => (keyTypes = types ?? {}),
+      () => (keyTypes = {})
+    );
+  });
+
+  // The key-upgrade dialog: what the server said (checked when the dialog opens), and
+  // whether to take the old key off the server once the new one is proven.
+  let upgradeCheck = $state<KeyUpgradeCheckDto | 'checking' | { error: string }>('checking');
+  let removeOldKey = $state(true);
+  function openKeyUpgrade(host: HostDto): void {
+    removeOldKey = true;
+    upgradeCheck = 'checking';
+    dialog = { kind: 'keyUpgradeConfirm', host };
+    keyUpgradeCheck(host.name).then(
+      (check) => {
+        if (dialog?.kind === 'keyUpgradeConfirm' && dialog.host.name === host.name) upgradeCheck = check;
+      },
+      (e) => {
+        if (dialog?.kind === 'keyUpgradeConfirm' && dialog.host.name === host.name) upgradeCheck = { error: message(e) };
+      }
+    );
+  }
+  async function confirmKeyUpgrade(host: HostDto): Promise<void> {
+    const remove = removeOldKey;
+    dialog = null;
+    beginKeySetup(host.name);
+    try {
+      await startKeyUpgrade(host.name, remove);
+    } catch (e) {
+      dismissKeySetup();
+      lastError.set(message(e));
+    }
+  }
   let zshDefaultShell = $state(true);
 
   // Host search (task 6): a round toggle slides a filter field out to its left and the
@@ -549,10 +596,20 @@
                     <Icon name="shield" size={10} />
                     key-only
                   </span>
+                {:else if card.host.hasKey && keyTypes[card.host.name] === PQ_KEY_TYPE}
+                  <span
+                    class="inline-flex shrink-0 items-center gap-1 rounded-full border border-default px-1.5 py-0.5 text-[10px] text-status-ok"
+                    title="Post-quantum key (ML-DSA-44 + Ed25519)"
+                  >
+                    <Icon name="shield" size={10} />
+                    PQ key
+                  </span>
                 {:else if card.host.hasKey}
                   <span
                     class="inline-flex shrink-0 items-center gap-1 rounded-full border border-default px-1.5 py-0.5 text-[10px] text-faint"
-                    title="Key authentication configured"
+                    title={keyNeedsUpgrade(keyTypes[card.host.name])
+                      ? `Key authentication configured (${keyTypeLabel(keyTypes[card.host.name])} — not post-quantum)`
+                      : 'Key authentication configured'}
                   >
                     <Icon name="key" size={10} />
                     key
@@ -592,6 +649,18 @@
                 }}
               >
                 <Icon name="key" size={14} />
+              </button>
+            {/if}
+            {#if card.host.source === 'manual' && card.host.hasKey && keyNeedsUpgrade(keyTypes[card.host.name])}
+              <button
+                type="button"
+                class="{iconBtn} text-status-warn"
+                title="Upgrade the {keyTypeLabel(keyTypes[card.host.name])} key of {card.host.name} to a post-quantum one"
+                aria-label="Upgrade the SSH key of {card.host.name} to post-quantum"
+                data-testid="key-upgrade"
+                onclick={() => openKeyUpgrade(card.host)}
+              >
+                <Icon name="shield" size={14} />
               </button>
             {/if}
             <button
@@ -787,8 +856,9 @@
     <div class="space-y-3 px-5 py-4">
       <h2 class="text-sm font-semibold">Set up an SSH key for {host.name}</h2>
       <p class="text-sm text-muted">
-        Generates an Ed25519 key, copies it to the server, and verifies it works — nothing
-        else changes until that's confirmed.
+        Generates a key, copies it to the server, and verifies it works — nothing else
+        changes until that's confirmed. Servers with OpenSSH 10.6 or newer get a post-quantum
+        ML-DSA-44 + Ed25519 key, all others Ed25519.
       </p>
       <div class="flex items-center justify-between gap-4">
         <div class="min-w-0">
@@ -817,6 +887,61 @@
       <div class="flex justify-end gap-2 pt-1">
         <Button variant="ghost" onclick={() => (dialog = null)}>Cancel</Button>
         <Button variant="primary" onclick={() => confirmKeySetup(host)}>Set up key</Button>
+      </div>
+    </div>
+  </Modal>
+{:else if dialog?.kind === 'keyUpgradeConfirm'}
+  {@const host = dialog.host}
+  <Modal label="Upgrade SSH key" onClose={() => (dialog = null)}>
+    <div class="space-y-3 px-5 py-4">
+      <h2 class="text-sm font-semibold">Upgrade the SSH key of {host.name}</h2>
+      <p class="text-sm text-muted">
+        Its key is {keyTypeLabel(keyTypes[host.name])}, which a future quantum computer could forge. Remoty
+        generates a post-quantum ML-DSA-44 + Ed25519 key, adds it on the server, and checks that it signs in
+        on its own. Your old key keeps working until then.
+      </p>
+      {#if upgradeCheck === 'checking'}
+        <p class="text-sm text-faint" role="status">Checking the server…</p>
+      {:else if 'error' in upgradeCheck}
+        <p class="rounded-lg bg-surface-inset px-3 py-2 text-sm text-muted" role="alert">Could not check the server: {upgradeCheck.error}</p>
+      {:else}
+        {@const verdict = upgradeVerdict(upgradeCheck)}
+        <p class="rounded-lg bg-surface-inset px-3 py-2 text-sm text-muted" role="status" data-testid="key-upgrade-verdict">{verdict.note}</p>
+        {#if verdict.canUpgrade}
+          <div class="flex items-center justify-between gap-4">
+            <div class="min-w-0">
+              <p class="text-sm">Remove the old key from the server</p>
+              <p class="text-xs text-muted">
+                Once the new key works, take the old one out of authorized_keys (a backup is kept). Leave this off
+                if you use the old key from other computers.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={removeOldKey}
+              aria-label="Remove the old key from the server"
+              onclick={() => (removeOldKey = !removeOldKey)}
+              class="relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {removeOldKey
+                ? 'bg-accent'
+                : 'bg-surface-inset'}"
+            >
+              <span
+                class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {removeOldKey
+                  ? 'left-[1.375rem]'
+                  : 'left-0.5'}"
+              ></span>
+            </button>
+          </div>
+        {/if}
+      {/if}
+      <div class="flex justify-end gap-2 pt-1">
+        <Button variant="ghost" onclick={() => (dialog = null)}>Cancel</Button>
+        <Button
+          variant="primary"
+          disabled={typeof upgradeCheck !== 'object' || 'error' in upgradeCheck || !upgradeVerdict(upgradeCheck).canUpgrade}
+          onclick={() => confirmKeyUpgrade(host)}>Upgrade key</Button
+        >
       </div>
     </div>
   </Modal>

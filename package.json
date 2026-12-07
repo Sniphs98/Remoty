@@ -15,10 +15,12 @@
     "test:integration": "npm run test:integration --workspace packages/electron",
     "package": "npm run build && electron-builder",
     "package:dir": "npm run build && electron-builder --dir",
-    "bench:terminal-latency": "node scripts/terminal-latency.mjs"
+    "bench:terminal-latency": "node scripts/terminal-latency.mjs",
+    "postinstall": "patch-package --error-on-fail"
   },
   "devDependencies": {
-    "electron-builder": "^26.15.3"
+    "electron-builder": "^26.15.3",
+    "patch-package": "^8.0.1"
   },
   "overrides": {
     "dompurify": "^3.4.13"

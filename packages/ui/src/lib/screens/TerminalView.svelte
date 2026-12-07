@@ -21,7 +21,8 @@
   import { advance, sshConnectSteps, stageOfError, stepStatus, suggestedCommand } from './sshConnectSteps';
   import { terminalDidExit } from '$lib/ipc/router';
   import { lastError } from '$lib/stores/notifications';
-  import { terminalOpen, terminalOpenLocal, terminalWrite, terminalResize, terminalClose } from '$lib/ipc/commands';
+  import { terminalOpen, terminalOpenLocal, terminalWrite, terminalResize, terminalClose, terminalSecurity } from '$lib/ipc/commands';
+  import { kexBadge, type KexBadge } from './kexBadge';
   import { shouldFadeTop } from './terminalFade';
   import { chunkBytes, typedCommandLine } from './terminalInput';
   import { shellQuote } from './shellQuote';
@@ -257,6 +258,8 @@
   let destroyed = false;
   let connected = false;
   let ready = $state(false);
+  // An SSH tab's key exchange: post-quantum (ML-KEM-768 + X25519) or classical.
+  let kex = $state<KexBadge | null>(null);
   let themeUnsub: (() => void) | undefined;
   let gpuUnsub: (() => void) | undefined;
   let resizeObserver: ResizeObserver | undefined;
@@ -357,6 +360,11 @@
       }
       termId = id;
       sessions.setTermId(session.id, id);
+      if (!session.localProfileId) {
+        void terminalSecurity(id)
+          .then((security) => (kex = security ? kexBadge(security) : null))
+          .catch(() => {});
+      }
       // The remote may have already exited before this id was recorded (fast-fail
       // connect race): terminal-exited couldn't match the tab, so close it now.
       if (terminalDidExit(id)) {
@@ -454,6 +462,19 @@
   >
     <div bind:this={container} class="terminal-host h-full w-full" class:term-fade={scrolled}></div>
   </div>
+
+  {#if ready && kex}
+    <span
+      class="absolute z-10 grid h-8 w-8 place-items-center rounded-full border border-default bg-surface-raised shadow-soft {kex.tone === 'ok' ? 'text-status-ok' : 'text-status-warn'} {aiOpen ? 'right-4' : 'right-14'}"
+      style="top: max(var(--titlebar-h), 0.75rem);"
+      role="img"
+      title={kex.title}
+      aria-label={kex.label}
+      data-kex={kex.tone}
+    >
+      <Icon name="shield" size={15} />
+    </span>
+  {/if}
 
   {#if ready && !aiOpen}
     <button

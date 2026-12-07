@@ -61,6 +61,12 @@ export function registerTerminalIpc(ipcMain: IpcMain, state: GuiState): void {
     else state.pty.resize(sessionId, cols, rows);
   });
 
+  // The key exchange an SSH tab's connection negotiated — the tab's post-quantum badge.
+  ipcMain.handle('terminal_security', (_event, sessionId: number) => {
+    const security = state.pty.security(sessionId);
+    return security === undefined ? null : { ...security, kex: security.kex ?? null };
+  });
+
   ipcMain.handle('terminal_close', (_event, sessionId: number) => {
     if (state.localPty.has(sessionId)) state.localPty.close(sessionId);
     else state.pty.close(sessionId);

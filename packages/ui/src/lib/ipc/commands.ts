@@ -16,6 +16,8 @@ import type {
   AiShellContextDto,
   SnippetDto,
   TerminalProfileDto,
+  ConnectionSecurityDto,
+  KeyUpgradeCheckDto,
   GitHubSettingsDto,
   GitHubSettingsInputDto,
   GitHubTestDto,
@@ -116,6 +118,13 @@ export async function terminalResize(sessionId: number, cols: number, rows: numb
 }
 
 /** Close a terminal and its connection. Idempotent for an already-closed id. */
+/** The key exchange an SSH tab's connection negotiated; null for an unknown session. */
+export async function terminalSecurity(sessionId: number): Promise<ConnectionSecurityDto | null> {
+  const res = await commands.terminalSecurity(sessionId);
+  if (res.status === 'error') throw new Error(res.error.message);
+  return res.data;
+}
+
 export async function terminalClose(sessionId: number): Promise<void> {
   const res = await commands.terminalClose(sessionId);
   if (res.status === 'error') throw new Error(res.error.message);
@@ -249,6 +258,23 @@ export async function writeLocalFile(path: string, content: string): Promise<voi
  *  rejects here. */
 export async function startKeySetup(hostName: string, disablePasswordAuth: boolean): Promise<void> {
   const res = await commands.startKeySetup(hostName, disablePasswordAuth);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
+export async function hostKeyTypes(): Promise<Record<string, string | null>> {
+  const res = await commands.hostKeyTypes();
+  if (res.status === 'error') throw new Error(res.error.message);
+  return res.data;
+}
+
+export async function keyUpgradeCheck(hostName: string): Promise<KeyUpgradeCheckDto> {
+  const res = await commands.keyUpgradeCheck(hostName);
+  if (res.status === 'error') throw new Error(res.error.message);
+  return res.data;
+}
+
+export async function startKeyUpgrade(hostName: string, removeOldKey: boolean): Promise<void> {
+  const res = await commands.startKeyUpgrade(hostName, removeOldKey);
   if (res.status === 'error') throw new Error(res.error.message);
 }
 

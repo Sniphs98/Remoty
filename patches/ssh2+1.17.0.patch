@@ -1,0 +1,491 @@
+diff --git a/node_modules/ssh2/lib/client.js b/node_modules/ssh2/lib/client.js
+index 7291c2c..6d1232a 100644
+--- a/node_modules/ssh2/lib/client.js
++++ b/node_modules/ssh2/lib/client.js
+@@ -352,6 +352,9 @@ class Client extends EventEmitter {
+             for (const ext of exts) {
+               if (ext.name === 'server-sig-algs') {
+                 serverSigAlgs = ext.algs;
++                // The public key algorithms the server accepts, for callers
++                // that want to know (e.g. whether it takes ML-DSA keys).
++                this.serverSigAlgs = ext.algs.slice();
+                 return;
+               }
+             }
+diff --git a/node_modules/ssh2/lib/protocol/composite.js b/node_modules/ssh2/lib/protocol/composite.js
+new file mode 100644
+index 0000000..71846f5
+--- /dev/null
++++ b/node_modules/ssh2/lib/protocol/composite.js
+@@ -0,0 +1,133 @@
++'use strict';
++
++// ML-DSA-44 + Ed25519 composite signatures for SSH ("ssh-mldsa44-ed25519",
++// OpenSSH >= 10.4, on by default since 10.6), per
++// draft-miller-sshm-mldsa44-ed25519-composite-sigs and the implementations in
++// OpenSSH (ssh-mldsa-eddsa.c) and golang.org/x/crypto/ssh (mldsa.go):
++//
++//   public key  = ML-DSA-44 public key (1312) || Ed25519 public key (32)
++//   private key = ML-DSA-44 seed (32)         || Ed25519 seed (32)
++//   M'          = "CompositeAlgorithmSignatures2025" || Label || len(ctx)
++//                 || ctx || SHA-512(M), with ctx empty in SSH
++//   signature   = ML-DSA-44.Sign(M', context = Label) (2420)
++//                 || Ed25519.Sign(M') (64)
++//
++// ML-DSA-44 comes from @noble/post-quantum; when it can't be loaded the key
++// type is reported as unsupported.
++
++const {
++  createHash,
++  createPrivateKey,
++  createPublicKey,
++  sign: cryptoSign,
++  verify: cryptoVerify,
++} = require('crypto');
++
++let mldsa44 = null;
++try {
++  ({ ml_dsa44: mldsa44 } = require('@noble/post-quantum/ml-dsa.js'));
++} catch {}
++
++const KEY_TYPE = 'ssh-mldsa44-ed25519';
++const PREFIX = Buffer.from('CompositeAlgorithmSignatures2025', 'latin1');
++const LABEL = Buffer.from('COMPSIG-MLDSA44-Ed25519-SHA512', 'latin1');
++const MLDSA_PK_LEN = 1312;
++const MLDSA_SIG_LEN = 2420;
++const ED_LEN = 32;
++const ED_SIG_LEN = 64;
++const PUBLIC_KEY_LEN = MLDSA_PK_LEN + ED_LEN;
++const PRIVATE_KEY_LEN = 32 + 32;
++const SIGNATURE_LEN = MLDSA_SIG_LEN + ED_SIG_LEN;
++
++const ED_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
++const ED_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
++
++const compositeSupported = (mldsa44 !== null);
++
++function messageRepresentative(message, ctx = Buffer.alloc(0)) {
++  if (ctx.length > 255)
++    throw new Error('Context too long');
++  return Buffer.concat([
++    PREFIX,
++    LABEL,
++    Buffer.from([ctx.length]),
++    ctx,
++    createHash('sha512').update(message).digest(),
++  ]);
++}
++
++function edPrivateKey(seed) {
++  return createPrivateKey({
++    key: Buffer.concat([ED_PKCS8_PREFIX, seed]),
++    format: 'der',
++    type: 'pkcs8',
++  });
++}
++
++function edPublicKey(raw) {
++  return createPublicKey({
++    key: Buffer.concat([ED_SPKI_PREFIX, raw]),
++    format: 'der',
++    type: 'spki',
++  });
++}
++
++/** The composite public key (1344 bytes) for the composite private key. */
++function publicFromPrivate(priv) {
++  if (!Buffer.isBuffer(priv) || priv.length !== PRIVATE_KEY_LEN)
++    throw new Error('Invalid composite private key');
++  const { publicKey } = mldsa44.keygen(priv.subarray(0, 32));
++  const edPub = createPublicKey(edPrivateKey(priv.subarray(32)))
++    .export({ type: 'spki', format: 'der' })
++    .subarray(-ED_LEN);
++  return Buffer.concat([Buffer.from(publicKey), edPub]);
++}
++
++function signComposite(priv, message, ctx) {
++  const m = messageRepresentative(message, ctx);
++  const { secretKey } = mldsa44.keygen(priv.subarray(0, 32));
++  const mldsaSig = mldsa44.sign(m, secretKey, { context: LABEL });
++  const edSig = cryptoSign(null, m, edPrivateKey(priv.subarray(32)));
++  return Buffer.concat([Buffer.from(mldsaSig), edSig]);
++}
++
++function verifyComposite(pub, message, signature, ctx) {
++  if (!Buffer.isBuffer(pub) || pub.length !== PUBLIC_KEY_LEN)
++    return false;
++  if (!Buffer.isBuffer(signature) || signature.length !== SIGNATURE_LEN)
++    return false;
++  const m = messageRepresentative(message, ctx);
++  let mldsaOK = false;
++  try {
++    mldsaOK = mldsa44.verify(signature.subarray(0, MLDSA_SIG_LEN),
++                             m,
++                             pub.subarray(0, MLDSA_PK_LEN),
++                             { context: LABEL });
++  } catch {}
++  let edOK = false;
++  try {
++    edOK = cryptoVerify(null,
++                        m,
++                        edPublicKey(pub.subarray(MLDSA_PK_LEN)),
++                        signature.subarray(MLDSA_SIG_LEN));
++  } catch {}
++  return (mldsaOK === true && edOK === true);
++}
++
++/** A new random composite private key (64 bytes). */
++function generatePrivate() {
++  return require('crypto').randomBytes(PRIVATE_KEY_LEN);
++}
++
++module.exports = {
++  KEY_TYPE,
++  PUBLIC_KEY_LEN,
++  PRIVATE_KEY_LEN,
++  SIGNATURE_LEN,
++  compositeSupported,
++  generatePrivate,
++  messageRepresentative,
++  publicFromPrivate,
++  signComposite,
++  verifyComposite,
++};
+diff --git a/node_modules/ssh2/lib/protocol/constants.js b/node_modules/ssh2/lib/protocol/constants.js
+index ad77592..4ab8b7a 100644
+--- a/node_modules/ssh2/lib/protocol/constants.js
++++ b/node_modules/ssh2/lib/protocol/constants.js
+@@ -32,6 +32,15 @@ const curve25519Supported = (typeof crypto.diffieHellman === 'function'
+                              && typeof crypto.generateKeyPairSync === 'function'
+                              && typeof crypto.createPublicKey === 'function');
+ 
++// Hybrid post-quantum key exchange (ML-KEM-768 + X25519), as OpenSSH >= 9.9
++// offers it and OpenSSH >= 10.0 prefers it. ML-KEM comes from
++// @noble/post-quantum (pure JS); without it, the method is simply not offered.
++let mlkem768 = null;
++try {
++  ({ ml_kem768: mlkem768 } = require('@noble/post-quantum/ml-kem.js'));
++} catch {}
++const mlkem768x25519Supported = (curve25519Supported && mlkem768 !== null);
++
+ const DEFAULT_KEX = [
+   // https://tools.ietf.org/html/rfc5656#section-10.1
+   'ecdh-sha2-nistp256',
+@@ -52,6 +61,10 @@ if (curve25519Supported) {
+   DEFAULT_KEX.unshift('curve25519-sha256');
+   DEFAULT_KEX.unshift('curve25519-sha256@libssh.org');
+ }
++if (mlkem768x25519Supported) {
++  // https://datatracker.ietf.org/doc/draft-ietf-sshm-mlkem-hybrid-kex/
++  DEFAULT_KEX.unshift('mlkem768x25519-sha256');
++}
+ const SUPPORTED_KEX = DEFAULT_KEX.concat([
+   // https://tools.ietf.org/html/rfc4419#section-4
+   'diffie-hellman-group-exchange-sha1',
+@@ -71,6 +84,10 @@ const DEFAULT_SERVER_HOST_KEY = [
+ ];
+ if (eddsaSupported)
+   DEFAULT_SERVER_HOST_KEY.unshift('ssh-ed25519');
++// ML-DSA-44 + Ed25519 composite host keys (OpenSSH >= 10.6), after the
++// classical ones as OpenSSH orders them. See composite.js.
++if (require('./composite.js').compositeSupported)
++  DEFAULT_SERVER_HOST_KEY.push('ssh-mldsa44-ed25519');
+ const SUPPORTED_SERVER_HOST_KEY = DEFAULT_SERVER_HOST_KEY.concat([
+   'ssh-dss',
+ ]);
+@@ -349,6 +366,8 @@ module.exports = {
+ 
+   curve25519Supported,
+   eddsaSupported,
++  mlkem768,
++  mlkem768x25519Supported,
+ };
+ 
+ module.exports.DISCONNECT_REASON_BY_VALUE =
+diff --git a/node_modules/ssh2/lib/protocol/kex.js b/node_modules/ssh2/lib/protocol/kex.js
+index 811e631..b51e567 100644
+--- a/node_modules/ssh2/lib/protocol/kex.js
++++ b/node_modules/ssh2/lib/protocol/kex.js
+@@ -23,6 +23,8 @@ const {
+   DEFAULT_COMPRESSION,
+   DISCONNECT_REASON,
+   MESSAGE,
++  mlkem768,
++  mlkem768x25519Supported,
+ } = require('./constants.js');
+ const {
+   CIPHER_INFO,
+@@ -1351,6 +1353,119 @@ const createKeyExchange = (() => {
+     }
+   }
+ 
++  // mlkem768x25519-sha256: hybrid ML-KEM-768 + X25519 key exchange
++  // (draft-ietf-sshm-mlkem-hybrid-kex, OpenSSH's kexmlkem768x25519.c).
++  //   C_INIT  = ML-KEM-768 encapsulation key (1184) || X25519 public key (32)
++  //   S_REPLY = ML-KEM-768 ciphertext (1088)        || X25519 public key (32)
++  //   K       = SHA-256(K_PQ || K_CL), encoded as a string (not an mpint)
++  const MLKEM768_PK_LEN = 1184;
++  const MLKEM768_CT_LEN = 1088;
++  const X25519_LEN = 32;
++  class MLKEM768X25519Exchange extends KeyExchange {
++    constructor(hashName, ...args) {
++      super(...args);
++
++      this.type = 'mlkem768x25519';
++      this.hashName = hashName;
++      this._keys = null;
++      this._mlkem = null;
++      this._reply = null;
++    }
++    generateKeys() {
++      if (!this._keys)
++        this._keys = generateKeyPairSync('x25519');
++      if (!this._mlkem && !this._protocol._server)
++        this._mlkem = mlkem768.keygen();
++    }
++    x25519Public() {
++      const key = this._keys.publicKey.export({ type: 'spki', format: 'der' });
++      return key.slice(-32); // HACK: avoids parsing DER/BER header
++    }
++    getPublicKey() {
++      this.generateKeys();
++
++      if (this._protocol._server)
++        return this._reply;
++      return Buffer.concat([
++        Buffer.from(this._mlkem.publicKey),
++        this.x25519Public(),
++      ]);
++    }
++    convertPublicKey(key) {
++      return key;
++    }
++    x25519Secret(otherPublicKey) {
++      const asnWriter = new Ber.Writer();
++      asnWriter.startSequence();
++        asnWriter.startSequence();
++          asnWriter.writeOID('1.3.101.110'); // id-X25519
++        asnWriter.endSequence();
++        asnWriter.startSequence(Ber.BitString);
++          asnWriter.writeByte(0x00);
++          asnWriter._ensure(otherPublicKey.length);
++          otherPublicKey.copy(asnWriter._buf,
++                              asnWriter._offset,
++                              0,
++                              otherPublicKey.length);
++          asnWriter._offset += otherPublicKey.length;
++        asnWriter.endSequence();
++      asnWriter.endSequence();
++
++      const secret = diffieHellman({
++        privateKey: this._keys.privateKey,
++        publicKey: createPublicKey({
++          key: asnWriter.buffer,
++          type: 'spki',
++          format: 'der',
++        }),
++      });
++      // Reject a low-order peer key, as OpenSSH does.
++      if (secret.every((b) => b === 0))
++        throw new Error('Invalid X25519 shared secret');
++      return secret;
++    }
++    computeSecret(otherData) {
++      this.generateKeys();
++
++      try {
++        let pqSecret;
++        let clPublic;
++        if (this._protocol._server) {
++          if (!Buffer.isBuffer(otherData)
++              || otherData.length !== MLKEM768_PK_LEN + X25519_LEN) {
++            throw new Error('Invalid client key exchange data length');
++          }
++          const { cipherText, sharedSecret } = mlkem768.encapsulate(
++            otherData.subarray(0, MLKEM768_PK_LEN)
++          );
++          pqSecret = sharedSecret;
++          clPublic = otherData.subarray(MLKEM768_PK_LEN);
++          this._reply = Buffer.concat([
++            Buffer.from(cipherText),
++            this.x25519Public(),
++          ]);
++        } else {
++          if (!Buffer.isBuffer(otherData)
++              || otherData.length !== MLKEM768_CT_LEN + X25519_LEN) {
++            throw new Error('Invalid server key exchange data length');
++          }
++          pqSecret = mlkem768.decapsulate(
++            otherData.subarray(0, MLKEM768_CT_LEN),
++            this._mlkem.secretKey
++          );
++          clPublic = otherData.subarray(MLKEM768_CT_LEN);
++        }
++        const clSecret = this.x25519Secret(Buffer.from(clPublic));
++        return createHash('sha256')
++                 .update(pqSecret)
++                 .update(clSecret)
++                 .digest();
++      } catch (ex) {
++        return ex;
++      }
++    }
++  }
++
+   class ECDHExchange extends KeyExchange {
+     constructor(curveName, hashName, ...args) {
+       super(...args);
+@@ -1587,6 +1702,11 @@ const createKeyExchange = (() => {
+     if (typeof kexType === 'string') {
+       args = [negotiated, ...args];
+       switch (kexType) {
++        case 'mlkem768x25519-sha256':
++          if (!mlkem768x25519Supported)
++            break;
++          return new MLKEM768X25519Exchange('sha256', ...args);
++
+         case 'curve25519-sha256':
+         case 'curve25519-sha256@libssh.org':
+           if (!curve25519Supported)
+diff --git a/node_modules/ssh2/lib/protocol/keyParser.js b/node_modules/ssh2/lib/protocol/keyParser.js
+index a276c1a..59ec620 100644
+--- a/node_modules/ssh2/lib/protocol/keyParser.js
++++ b/node_modules/ssh2/lib/protocol/keyParser.js
+@@ -22,6 +22,7 @@ const bcrypt_pbkdf = require('bcrypt-pbkdf').pbkdf;
+ 
+ const { CIPHER_INFO } = require('./crypto.js');
+ const { eddsaSupported, SUPPORTED_CIPHER } = require('./constants.js');
++const composite = require('./composite.js');
+ const {
+   bufferSlice,
+   makeBufferParser,
+@@ -463,6 +464,54 @@ function OpenSSH_Private(type, comment, privPEM, pubPEM, pubSSH, algo,
+   this[SYM_DECRYPTED] = decrypted;
+ }
+ OpenSSH_Private.prototype = BaseKey;
++
++// ssh-mldsa44-ed25519 (see composite.js). There is no PEM form: the raw keys
++// are kept instead, and sign/verify use them directly. The PEM fields hold the
++// keys' hex so `equals()` keeps working.
++const SYM_COMPOSITE_PRIV = Symbol('Composite private key');
++const SYM_COMPOSITE_PUB = Symbol('Composite public key');
++const CompositeKey = Object.assign(Object.create(BaseKey), {
++  sign(data) {
++    const priv = this[SYM_COMPOSITE_PRIV];
++    if (!priv)
++      return new Error('No private key available');
++    try {
++      return composite.signComposite(priv, data);
++    } catch (ex) {
++      return ex;
++    }
++  },
++  verify(data, signature) {
++    try {
++      return composite.verifyComposite(this[SYM_COMPOSITE_PUB], data, signature);
++    } catch (ex) {
++      return ex;
++    }
++  },
++});
++function genOpenSSHCompositePub(pub) {
++  const type = composite.KEY_TYPE;
++  const out = Buffer.allocUnsafe(4 + type.length + 4 + pub.length);
++  writeUInt32BE(out, type.length, 0);
++  out.utf8Write(type, 4, type.length);
++  writeUInt32BE(out, pub.length, 4 + type.length);
++  out.set(pub, 4 + type.length + 4);
++  return out;
++}
++function makeCompositeKey(comment, pub, priv, decrypted) {
++  const key = Object.create(CompositeKey);
++  key.type = composite.KEY_TYPE;
++  key.comment = comment;
++  key[SYM_PRIV_PEM] = (priv ? priv.hexSlice(0, priv.length) : null);
++  key[SYM_PUB_PEM] = pub.hexSlice(0, pub.length);
++  key[SYM_PUB_SSH] = genOpenSSHCompositePub(pub);
++  key[SYM_HASH_ALGO] = null;
++  key[SYM_DECRYPTED] = decrypted;
++  key[SYM_COMPOSITE_PUB] = pub;
++  key[SYM_COMPOSITE_PRIV] = priv;
++  return key;
++}
++
+ {
+   const regexp = /^-----BEGIN OPENSSH PRIVATE KEY-----(?:\r\n|\n)([\s\S]+)(?:\r\n|\n)-----END OPENSSH PRIVATE KEY-----$/;
+   OpenSSH_Private.parse = (str, passphrase) => {
+@@ -651,6 +700,38 @@ OpenSSH_Private.prototype = BaseKey;
+       if (type === undefined)
+         return new Error('Malformed OpenSSH private key');
+ 
++      if (type === composite.KEY_TYPE) {
++        if (!composite.compositeSupported)
++          return new Error(`Unsupported OpenSSH private key type: ${type}`);
++        /*
++          string  public key (ML-DSA-44 || Ed25519, 1344 bytes)
++          string  private key (ML-DSA-44 seed || Ed25519 seed, 64 bytes)
++          string  comment
++        */
++        const cpub = readString(data, data._pos);
++        if (cpub === undefined || cpub.length !== composite.PUBLIC_KEY_LEN)
++          return new Error('Malformed OpenSSH private key');
++        const cpriv = readString(data, data._pos);
++        if (cpriv === undefined || cpriv.length !== composite.PRIVATE_KEY_LEN)
++          return new Error('Malformed OpenSSH private key');
++        const ccomment = readString(data, data._pos, true);
++        if (ccomment === undefined)
++          return new Error('Malformed OpenSSH private key');
++        let derived;
++        try {
++          derived = composite.publicFromPrivate(Buffer.from(cpriv));
++        } catch {
++          return new Error('Malformed OpenSSH private key');
++        }
++        if (!derived.equals(cpub))
++          return new Error('OpenSSH private key: public key does not match');
++        keys.push(makeCompositeKey(ccomment,
++                                   Buffer.from(cpub),
++                                   Buffer.from(cpriv),
++                                   decrypted));
++        continue;
++      }
++
+       switch (type) {
+         case 'ssh-rsa': {
+           /*
+@@ -1189,7 +1270,7 @@ OpenSSH_Public.prototype = BaseKey;
+ {
+   let regexp;
+   if (eddsaSupported)
+-    regexp = /^(((?:ssh-(?:rsa|dss|ed25519))|ecdsa-sha2-nistp(?:256|384|521))(?:-cert-v0[01]@openssh.com)?) ([A-Z0-9a-z/+=]+)(?:$|\s+([\S].*)?)$/;
++    regexp = /^(((?:ssh-(?:rsa|dss|ed25519|mldsa44-ed25519))|ecdsa-sha2-nistp(?:256|384|521))(?:-cert-v0[01]@openssh.com)?) ([A-Z0-9a-z/+=]+)(?:$|\s+([\S].*)?)$/;
+   else
+     regexp = /^(((?:ssh-(?:rsa|dss))|ecdsa-sha2-nistp(?:256|384|521))(?:-cert-v0[01]@openssh.com)?) ([A-Z0-9a-z/+=]+)(?:$|\s+([\S].*)?)$/;
+   OpenSSH_Public.parse = (str) => {
+@@ -1318,6 +1399,15 @@ function parseDER(data, baseType, comment, fullType) {
+   let pubPEM = null;
+   let pubSSH = null;
+ 
++  if (baseType === composite.KEY_TYPE) {
++    const cpub = readString(data, data._pos || 0);
++    if (cpub === undefined || cpub.length !== composite.PUBLIC_KEY_LEN)
++      return new Error('Malformed OpenSSH public key');
++    if (fullType !== baseType) // no certificate support
++      return new Error(`Unsupported OpenSSH public key type: ${fullType}`);
++    return makeCompositeKey(comment, Buffer.from(cpub), null, false);
++  }
++
+   switch (baseType) {
+     case 'ssh-rsa': {
+       const e = readString(data, data._pos || 0);
+@@ -1401,7 +1491,9 @@ function isSupportedKeyType(type) {
+     case 'ssh-ed25519':
+       if (eddsaSupported)
+         return true;
+-    // FALLTHROUGH
++      return false;
++    case composite.KEY_TYPE:
++      return composite.compositeSupported;
+     default:
+       return false;
+   }
