@@ -55,6 +55,12 @@
             {#if r.backups.length}
               <p class="break-all text-xs text-muted">Backed up: {r.backups.join(', ')}</p>
             {/if}
+            {#if r.gitstatusOff}
+              <p class="text-xs text-status-warn">
+                The git status in the prompt is off, so powerlevel10k does not hang trying to download gitstatusd:
+                {r.gitstatusOff}
+              </p>
+            {/if}
             {#if r.offlineCopies.length}
               <p class="text-xs text-status-warn">
                 No internet here, so the copies kept from last time were used for: {r.offlineCopies.join(', ')}

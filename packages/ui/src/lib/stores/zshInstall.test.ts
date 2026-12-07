@@ -12,6 +12,8 @@ const result: ZshInstallResultDto = {
   homeFiles: [],
   backups: [],
   profileFile: '/home/me/.profile',
+  gitstatusd: null,
+  gitstatusOff: null,
   bundledZsh: true,
   offlineCopies: []
 };
