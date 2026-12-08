@@ -414,3 +414,43 @@ test('"Online only" shows just the hosts that are up, and is remembered', async 
   await expect(page.getByText('imported', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'All hosts' })).toHaveAttribute('aria-pressed', 'false');
 });
+
+test('holding a dragged card near the bottom edge scrolls the dashboard to off-screen sections', async ({ page }) => {
+  // Enough hosts in two folders that the second one starts below the fold.
+  const many = Array.from({ length: 16 }, (_, i) => ({
+    name: `node-${i}`,
+    hostname: `node-${i}.example.com`,
+    user: 'root',
+    port: 22,
+    tags: [],
+    source: 'manual',
+    hasKey: true,
+    folder: i < 15 ? 'Alpha' : 'Zulu'
+  }));
+  await page.setViewportSize({ width: 1000, height: 600 });
+  await boot(page, [...HOSTS, ...many]);
+  const section = (title: string) => page.getByRole('button', { name: new RegExp(`^${title} \\d+$`) });
+  await expect(section('Zulu')).not.toBeInViewport();
+
+  const scroller = page.locator('.overflow-auto.overscroll-contain');
+  const before = await scroller.evaluate((el) => el.scrollTop);
+
+  const card = page.locator('[draggable="true"]', { hasText: 'node-0' });
+  const box = (await card.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + 40, { steps: 3 });
+  // Hold near the bottom edge; keep nudging so the browser keeps firing dragover.
+  for (let i = 0; i < 40 && !(await section('Zulu').isVisible() && (await section('Zulu').boundingBox())!.y < 500); i++) {
+    await page.mouse.move(box.x + box.width / 2, 590 - (i % 2), { steps: 1 });
+    await page.waitForTimeout(50);
+  }
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(before);
+  await expect(section('Zulu')).toBeInViewport();
+
+  // Dropping onto the section that was off-screen moves the host there.
+  const zulu = (await section('Zulu').boundingBox())!;
+  await page.mouse.move(zulu.x + 40, zulu.y + zulu.height / 2, { steps: 3 });
+  await page.mouse.up();
+  await expect(section('Zulu')).toContainText('2');
+});
