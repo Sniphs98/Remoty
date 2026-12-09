@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import type { FileEntryDto, TransferProgressDto } from '$lib/bindings';
+import type { FileEntryDto, SudoOpDto, TransferProgressDto } from '$lib/bindings';
 
 // Per-session SFTP state for the dual-pane browser (tech-gui.md §3.2, §3.5), keyed by
 // the backend public session id — the same id the `sftp-*` events carry, so the router
@@ -54,6 +54,20 @@ export interface PendingOp {
   batch: number;
   /** What the op writes to (see `opKey`); two ops on the same key never overlap. */
   key: string;
+  /** The same action as a sudo retry, offered when the server refuses it for lack of
+   *  rights. Unset for an op sudo can't redo (a download). */
+  sudo?: SudoOpDto;
+}
+
+/** An op the server refused for lack of rights, waiting in the "Permission denied"
+ *  dialog to be retried with sudo (or dropped). */
+export interface DeniedOp {
+  opId: number;
+  kind: OpKind;
+  name?: string;
+  sudo: SudoOpDto;
+  refresh: PaneSide | 'both';
+  error: string;
 }
 
 export interface SftpSession {
@@ -67,6 +81,8 @@ export interface SftpSession {
   preview?: Preview;
   /** The last operation error, surfaced in the UI until the next successful action. */
   error?: string;
+  /** Ops refused for lack of rights that sudo could redo — the dialog's list. */
+  denied: DeniedOp[];
   /** Pane(s) to re-list once `pending` drains (a mutation changed the FS); the
    *  component performs the listing and clears this. */
   refresh?: PaneSide | 'both';
@@ -84,7 +100,8 @@ export function newSession(hostName: string): SftpSession {
     local: emptyPane(),
     remote: emptyPane(),
     pending: [],
-    transfers: []
+    transfers: [],
+    denied: []
   };
 }
 
@@ -173,11 +190,30 @@ export function applyProgress(session: SftpSession, p: TransferProgressDto): Sft
 }
 
 /** Fold an `sftp-op-done` in: drop the op it names from `pending` (and its transfer
- *  bar), record the pane it invalidated, and surface any error. */
-export function applyOpDone(session: SftpSession, ok: boolean, error?: string, opId?: number): SftpSession {
+ *  bar), record the pane it invalidated, and surface any error. A refusal for lack of
+ *  rights (`denied`) that sudo can redo goes to `denied` for the dialog instead. */
+export function applyOpDone(
+  session: SftpSession,
+  ok: boolean,
+  error?: string,
+  opId?: number,
+  denied = false
+): SftpSession {
   const at = pendingIndex(session, opId);
   if (at === -1) return session;
   const done = session.pending[at];
+  if (!ok && denied && done.sudo) {
+    return {
+      ...session,
+      pending: session.pending.filter((_, i) => i !== at),
+      refresh: mergeRefresh(session.refresh, done.refresh),
+      transfers: session.transfers.filter((t) => t.opId !== done.id),
+      denied: [
+        ...session.denied,
+        { opId: done.id, kind: done.kind, name: done.name, sudo: done.sudo, refresh: done.refresh, error: error ?? 'Permission denied' }
+      ]
+    };
+  }
   return {
     ...session,
     pending: session.pending.filter((_, i) => i !== at),
@@ -241,8 +277,19 @@ function createSftp() {
     progress(id: number, p: TransferProgressDto): void {
       mut(id, (s) => applyProgress(s, p));
     },
-    opDone(id: number, ok: boolean, error?: string, opId?: number): void {
-      mut(id, (s) => applyOpDone(s, ok, error, opId));
+    opDone(id: number, ok: boolean, error?: string, opId?: number, denied = false): void {
+      mut(id, (s) => applyOpDone(s, ok, error, opId, denied));
+    },
+    /** The "Permission denied" dialog for `opIds` closed: they leave `denied` (ops refused
+     *  meanwhile stay, for the next dialog); any it didn't finish become the session's
+     *  error (`remaining`), so they stay visible; `refresh` re-lists what it changed. */
+    resolveDenied(id: number, opIds: number[], remaining: string | undefined, refresh: PaneSide | 'both' | undefined): void {
+      mut(id, (s) => ({
+        ...s,
+        denied: s.denied.filter((d) => !opIds.includes(d.opId)),
+        error: remaining ?? s.error,
+        refresh: refresh ? mergeRefresh(s.refresh, refresh) : s.refresh
+      }));
     },
     setPreview(id: number, preview: Preview): void {
       mut(id, (s) => ({ ...s, preview }));

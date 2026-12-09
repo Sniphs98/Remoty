@@ -24,6 +24,9 @@ export interface Host {
   /** A 1Password reference the port is read from at connect time; `port` then keeps
    *  the default. (Hostname and user carry theirs in the field itself.) */
   portRef?: string;
+  /** A 1Password reference to the sudo password, read when an SFTP action is retried
+   *  as root. Only ever a reference — a sudo password is never stored. */
+  sudoPasswordRef?: string;
   proxyJump?: string;
   tags: string[];
   notes?: string;
@@ -88,6 +91,7 @@ export function hostFromToml(raw: Record<string, unknown>): Host {
     password: typeof raw.password === 'string' ? raw.password : undefined,
     passwordRef: typeof raw.password_ref === 'string' ? raw.password_ref : undefined,
     portRef: typeof raw.port_ref === 'string' ? raw.port_ref : undefined,
+    sudoPasswordRef: typeof raw.sudo_password_ref === 'string' ? raw.sudo_password_ref : undefined,
     proxyJump: typeof raw.proxy_jump === 'string' ? raw.proxy_jump : undefined,
     tags: Array.isArray(raw.tags) ? raw.tags.filter((t): t is string => typeof t === 'string') : [],
     notes: typeof raw.notes === 'string' ? raw.notes : undefined,
@@ -121,6 +125,7 @@ export function hostToToml(host: Host): Record<string, unknown> {
   if (host.password !== undefined) out.password = host.password;
   if (host.passwordRef !== undefined) out.password_ref = host.passwordRef;
   if (host.portRef !== undefined) out.port_ref = host.portRef;
+  if (host.sudoPasswordRef !== undefined) out.sudo_password_ref = host.sudoPasswordRef;
   if (host.proxyJump !== undefined) out.proxy_jump = host.proxyJump;
   if (host.tags.length > 0) out.tags = host.tags;
   if (host.notes !== undefined) out.notes = host.notes;

@@ -29,6 +29,7 @@ export interface BundledHost {
   port: number;
   passwordRef?: string;
   portRef?: string;
+  sudoPasswordRef?: string;
   proxyJump?: string;
   tags: string[];
   notes?: string;
@@ -85,6 +86,7 @@ export function bundledHostFrom(host: Host, known: Host[]): BundledHost {
   };
   if (host.passwordRef !== undefined) out.passwordRef = host.passwordRef;
   if (host.portRef !== undefined) out.portRef = host.portRef;
+  if (host.sudoPasswordRef !== undefined) out.sudoPasswordRef = host.sudoPasswordRef;
   if (host.proxyJump !== undefined) {
     out.proxyJump = renameJumpHops(host.proxyJump, (hop) => {
       const entry = findHost(known, hop);
@@ -151,6 +153,7 @@ export function parseBundledHost(raw: unknown, ctx: string): BundledHost {
   const optional = {
     passwordRef: optionalRef(o.passwordRef, `${ctx}.passwordRef`),
     portRef: optionalRef(o.portRef, `${ctx}.portRef`),
+    sudoPasswordRef: optionalRef(o.sudoPasswordRef, `${ctx}.sudoPasswordRef`),
     proxyJump: optionalStr(o.proxyJump, `${ctx}.proxyJump`)?.trim() || undefined,
     notes: optionalStr(o.notes, `${ctx}.notes`),
     folder: optionalStr(o.folder, `${ctx}.folder`)?.trim() || undefined,
@@ -260,8 +263,8 @@ export function previewHostImport(
       conflict: match !== undefined,
       suggestedName,
       defaultAction: same ? 'overwrite' : 'rename',
-      onePassword: referencesIn(h.passwordRef, h.portRef, h.hostname, h.user).length > 0,
-      references: referencesIn(h.passwordRef, h.portRef, h.hostname, h.user),
+      onePassword: referencesIn(h.passwordRef, h.portRef, h.sudoPasswordRef, h.hostname, h.user).length > 0,
+      references: referencesIn(h.passwordRef, h.portRef, h.sudoPasswordRef, h.hostname, h.user),
       passwordOmitted: h.passwordOmitted === true && h.passwordRef === undefined,
       keyOmitted: h.keyOmitted === true,
       usedBy: usedBy.get(h.name) ?? []
@@ -335,6 +338,7 @@ function hostFromBundled(b: BundledHost, name: string, rename: (hop: string) => 
   };
   if (b.passwordRef !== undefined) host.passwordRef = b.passwordRef;
   if (b.portRef !== undefined) host.portRef = b.portRef;
+  if (b.sudoPasswordRef !== undefined) host.sudoPasswordRef = b.sudoPasswordRef;
   if (b.proxyJump !== undefined) host.proxyJump = renameJumpHops(b.proxyJump, rename);
   if (b.notes !== undefined) host.notes = b.notes;
   if (b.folder !== undefined) host.folder = b.folder;

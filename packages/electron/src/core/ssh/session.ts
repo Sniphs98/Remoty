@@ -215,9 +215,16 @@ export class SshSession {
   async runShell(
     cmd: string,
     timeoutMs: number = EXEC_TIMEOUT_MS,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** Written to the command's stdin, which is then closed — how a sudo password
+     *  reaches `sudo -S` without ever being on the command line. */
+    stdin?: string
   ): Promise<ExecResult> {
     const { channel, exitCode } = await this.execChannel(cmd);
+    if (stdin !== undefined) {
+      channel.write(stdin);
+      channel.end();
+    }
 
     return new Promise((resolve) => {
       const chunks: Buffer[] = [];

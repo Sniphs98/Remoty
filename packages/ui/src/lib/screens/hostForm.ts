@@ -29,6 +29,9 @@ export interface HostFormFields {
   passwordRef: string;
   /** 1Password reference the port is read from at connect time. */
   portRef: string;
+  /** 1Password reference to the sudo password, read when an action is retried as root.
+   *  Blank means the sudo dialog asks. Only a reference — a sudo password is never stored. */
+  sudoPasswordRef: string;
   /** Per field: read from 1Password when connecting. Hostname and user then hold the
    *  reference themselves; the port's goes in `portRef` (a number on disk) and the
    *  password's in `passwordRef` (the stored password never comes back to the form,
@@ -60,6 +63,7 @@ export function emptyForm(): HostFormFields {
     startupCommand: '',
     passwordRef: '',
     portRef: '',
+    sudoPasswordRef: '',
     hostnameFrom1P: false,
     userFrom1P: false,
     portFrom1P: false,
@@ -90,6 +94,7 @@ export function formFromHost(h: HostDto): HostFormFields {
     hostnameFrom1P: isOnePasswordReference(h.hostname),
     userFrom1P: isOnePasswordReference(h.user),
     portRef: h.portRef ?? '',
+    sudoPasswordRef: h.sudoPasswordRef ?? '',
     portFrom1P: Boolean(h.portRef),
     defaultPathFrom1P: isOnePasswordReference(h.defaultPath ?? ''),
     passwordFrom1P: Boolean(h.passwordRef)
@@ -166,6 +171,8 @@ export function formToInput(f: HostFormFields): HostFormResult {
   // Switched back to typing, the password's reference is dropped.
   const passwordRef = f.passwordFrom1P ? normalizeReference(f.passwordRef) : '';
   if (f.passwordFrom1P && !isOnePasswordReference(passwordRef)) return { ok: false, error: referenceError('Password') };
+  const sudoPasswordRef = f.sudoPasswordRef.trim() ? normalizeReference(f.sudoPasswordRef) : '';
+  if (sudoPasswordRef && !isOnePasswordReference(sudoPasswordRef)) return { ok: false, error: referenceError('sudo password') };
   return {
     ok: true,
     input: {
@@ -183,7 +190,8 @@ export function formToInput(f: HostFormFields): HostFormResult {
       defaultPath: defaultPath || undefined,
       startupCommand: startupCommand || undefined,
       passwordRef: passwordRef || undefined,
-      portRef: portRef || undefined
+      portRef: portRef || undefined,
+      sudoPasswordRef: sudoPasswordRef || undefined
     }
   };
 }
