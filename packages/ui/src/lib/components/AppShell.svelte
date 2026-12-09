@@ -11,6 +11,7 @@
   import ZshInstallProgress from '$lib/screens/ZshInstallProgress.svelte';
   import AutomationRunProgress from '$lib/screens/AutomationRunProgress.svelte';
   import UpdateBanner from './UpdateBanner.svelte';
+  import SudoDialog from './SudoDialog.svelte';
   import { sidebarCollapsed, isCollapseChord } from '$lib/stores/ui';
 
   let { children }: { children: Snippet } = $props();
@@ -43,4 +44,5 @@
   <ZshInstallProgress />
   <AutomationRunProgress />
   <UpdateBanner />
+  <SudoDialog />
 </div>

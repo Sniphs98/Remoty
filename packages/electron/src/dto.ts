@@ -37,6 +37,8 @@ export interface HostDto {
   passwordRef?: string;
   /** The port's 1Password reference, likewise. */
   portRef?: string;
+  /** The sudo password's 1Password reference, likewise. */
+  sudoPasswordRef?: string;
   /** The jump host(s) it connects through (ProxyJump), if any. */
   proxyJump?: string;
 }
@@ -64,6 +66,8 @@ export interface HostInputDto {
   passwordRef?: string;
   /** The port's 1Password reference, likewise. */
   portRef?: string;
+  /** The sudo password's 1Password reference, likewise. */
+  sudoPasswordRef?: string;
 }
 
 function sourceToDto(source: HostSource): HostSourceDto {
@@ -101,6 +105,7 @@ export function hostToDto(host: Host): HostDto {
     startupCommand: host.startupCommand,
     passwordRef: host.passwordRef,
     portRef: host.portRef,
+    sudoPasswordRef: host.sudoPasswordRef,
     proxyJump: jumpValue(host)
   };
 }
@@ -126,7 +131,8 @@ export function hostFromInputDto(input: HostInputDto): Host {
     defaultPath: input.defaultPath,
     startupCommand: input.startupCommand,
     passwordRef: input.passwordRef,
-    portRef: input.portRef || undefined
+    portRef: input.portRef || undefined,
+    sudoPasswordRef: input.sudoPasswordRef || undefined
   };
 }
 
