@@ -198,6 +198,71 @@
     if (!aiOpen) requestAnimationFrame(() => term?.focus());
   }
 
+  // The panel's width: dragged at its left edge, kept per machine in localStorage so
+  // every tab (and the next start) opens it as wide as last time. Null = the default
+  // (26rem, at most 45% of the tab). The terminal keeps at least MIN_TERMINAL_WIDTH.
+  const AI_WIDTH_KEY = 'remoty-ai-panel-width';
+  const MIN_AI_WIDTH = 280;
+  const MIN_TERMINAL_WIDTH = 240;
+  function storedAiWidth(): number | null {
+    try {
+      const value = Number(localStorage.getItem(AI_WIDTH_KEY));
+      return Number.isFinite(value) && value >= MIN_AI_WIDTH ? value : null;
+    } catch {
+      return null;
+    }
+  }
+  let aiWidth = $state<number | null>(storedAiWidth());
+  let aiPanelEl = $state<HTMLDivElement | undefined>();
+
+  function clampAiWidth(width: number): number {
+    const row = aiPanelEl?.parentElement?.clientWidth ?? window.innerWidth;
+    return Math.round(Math.max(MIN_AI_WIDTH, Math.min(width, row - MIN_TERMINAL_WIDTH)));
+  }
+
+  function saveAiWidth(): void {
+    try {
+      if (aiWidth == null) localStorage.removeItem(AI_WIDTH_KEY);
+      else localStorage.setItem(AI_WIDTH_KEY, String(aiWidth));
+    } catch {
+      // localStorage unavailable: the width just lasts for this tab.
+    }
+  }
+
+  function startAiResize(event: PointerEvent): void {
+    if (event.button !== 0 || !aiPanelEl) return;
+    event.preventDefault();
+    const handle = event.currentTarget as HTMLElement;
+    handle.setPointerCapture(event.pointerId);
+    const startX = event.clientX;
+    const startWidth = aiPanelEl.getBoundingClientRect().width;
+    const move = (e: PointerEvent): void => {
+      aiWidth = clampAiWidth(startWidth + (startX - e.clientX)); // dragging left widens it
+    };
+    const stop = (): void => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', stop);
+      handle.removeEventListener('pointercancel', stop);
+      saveAiWidth();
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', stop);
+    handle.addEventListener('pointercancel', stop);
+  }
+
+  function aiResizeKey(event: KeyboardEvent): void {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const current = aiPanelEl?.getBoundingClientRect().width ?? MIN_AI_WIDTH;
+    aiWidth = clampAiWidth(current + (event.key === 'ArrowLeft' ? 24 : -24));
+    saveAiWidth();
+  }
+
+  function resetAiWidth(): void {
+    aiWidth = null;
+    saveAiWidth();
+  }
+
   function localShellKind(profileId: string): string {
     if (profileId === 'pwsh' || profileId === 'powershell') return 'powershell';
     if (profileId === 'cmd') return 'cmd';
@@ -555,7 +620,9 @@
   {#if aiOpen}
     <!-- svelte-ignore a11y_no_static_element_interactions -- only catches the panel's toggle chord. -->
     <div
-      class="h-full w-[min(26rem,45%)] shrink-0 border-l border-default"
+      bind:this={aiPanelEl}
+      class="relative h-full shrink-0 border-l border-default {aiWidth == null ? 'w-[min(26rem,45%)]' : ''}"
+      style={aiWidth == null ? undefined : `width: min(${aiWidth}px, calc(100% - ${MIN_TERMINAL_WIDTH}px))`}
       onkeydown={(e) => {
         if (isAiChord(e)) {
           e.preventDefault();
@@ -563,6 +630,20 @@
         }
       }}
     >
+      <!-- The drag handle straddles the border; double-click goes back to the default width. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -- a focusable separator is the ARIA splitter pattern. -->
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize AI helper"
+        tabindex="0"
+        title="Drag to resize, double-click to reset"
+        class="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize after:absolute after:inset-y-0 after:left-[3px] after:w-0.5 after:content-[''] hover:after:bg-accent focus-visible:outline-none focus-visible:after:bg-accent"
+        data-testid="ai-panel-resize"
+        onpointerdown={startAiResize}
+        ondblclick={resetAiWidth}
+        onkeydown={aiResizeKey}
+      ></div>
       <AiPanel
         hostKey={aiHostKey}
         hostLabel={session.hostName}

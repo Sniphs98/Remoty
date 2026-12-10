@@ -272,6 +272,33 @@ test('Ctrl+Shift+A opens and closes the panel', async ({ page }) => {
   await expect(page.getByTestId('ai-panel')).toHaveCount(0);
 });
 
+test('the panel is resized at its left edge, keeps that width, and double-click resets it', async ({ page }) => {
+  await boot(page);
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.press('Control+Shift+A');
+  const panel = page.getByTestId('ai-panel');
+  await expect(panel).toBeVisible();
+  const before = (await panel.boundingBox())!.width;
+
+  const handle = (await page.getByTestId('ai-panel-resize').boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x - 150, handle.y + handle.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await panel.boundingBox())!.width).toBeGreaterThan(before + 100);
+  const wide = (await panel.boundingBox())!.width;
+
+  // Closed and opened again: still as wide.
+  await page.keyboard.press('Control+Shift+A');
+  await expect(panel).toHaveCount(0);
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.press('Control+Shift+A');
+  await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(Math.round(wide));
+
+  await page.getByTestId('ai-panel-resize').dblclick();
+  await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(Math.round(before));
+});
+
 test('Settings → AI: the key is saved and tested, never shown again', async ({ page }) => {
   await page.context().addInitScript(() => {
     const win = window as unknown as Record<string, unknown>;
