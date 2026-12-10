@@ -42,6 +42,7 @@
   import HostEditor from './HostEditor.svelte';
   import ConnectionImportDialog from './ConnectionImportDialog.svelte';
   import { importSummary } from './connectionImport';
+  import { startDragAutoScroll } from './dragAutoScroll';
   import Modal from '$lib/components/Modal.svelte';
   import { keyNeedsUpgrade, keyTypeLabel, PQ_KEY_TYPE, upgradeVerdict } from './keyUpgrade';
   import type { KeyUpgradeCheckDto } from '$lib/bindings';
@@ -176,6 +177,7 @@
       (list) => (localShells = Array.isArray(list) ? list : []),
       () => (localShells = [])
     );
+    return () => stopAutoScroll?.();
   });
   const visibleLocal = $derived(
     query.trim() ? localShells.filter((s) => s.label.toLowerCase().includes(query.trim().toLowerCase())) : localShells
@@ -192,10 +194,21 @@
   // every folder, for the "no folder" one) — the same save its editor's Folder field does.
   const HOST_DRAG = 'application/x-remoty-host';
   let dropTarget = $state<string | null>(null);
+  // Scrolls the dashboard while a card is held near its top/bottom edge (or the wheel
+  // turns), so a card can be dropped into a section that is off-screen.
+  let stopAutoScroll: (() => void) | null = null;
 
   function onDragStart(e: DragEvent, hostName: string): void {
     e.dataTransfer?.setData(HOST_DRAG, hostName);
     if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+    stopAutoScroll?.();
+    if (e.currentTarget instanceof Element) stopAutoScroll = startDragAutoScroll(e.currentTarget);
+  }
+
+  function onDragEnd(): void {
+    dropTarget = null;
+    stopAutoScroll?.();
+    stopAutoScroll = null;
   }
 
   function onDragOver(e: DragEvent, key: string): void {
@@ -492,7 +505,7 @@
                card, so an offline card is as big as one showing live metrics. -->
           <div class="grid gap-4 [grid-auto-rows:1fr] [grid-template-columns:repeat(auto-fill,minmax(19rem,1fr))]">
             {#each section.cards as card (card.host.name)}
-              <div draggable="true" ondragstart={(e) => onDragStart(e, card.host.name)} ondragend={() => (dropTarget = null)} role="listitem" class="h-full">
+              <div draggable="true" ondragstart={(e) => onDragStart(e, card.host.name)} ondragend={onDragEnd} role="listitem" class="h-full">
                 {@render hostCard(card)}
               </div>
             {/each}
