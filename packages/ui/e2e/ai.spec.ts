@@ -206,6 +206,45 @@ test('hovering an answer shows copy buttons, for a code block and for the whole 
   expect(copies).toEqual(['nginx -t\nsudo systemctl restart nginx', answer]);
 });
 
+test('an answer is drawn as Markdown, and HTML in it stays text', async ({ page }) => {
+  const answer = [
+    '## Why nginx stops',
+    '',
+    'The **config test** fails. Check these:',
+    '',
+    '1. `nginx -t` shows the line',
+    '2. the log in `/var/log/nginx/error.log`',
+    '',
+    '| Port | Used by |',
+    '|---|---|',
+    '| 80 | apache2 |',
+    '',
+    'See [the docs](https://nginx.org/en/docs/) — not <img src=x onerror="window.__xss=1"> or [this](javascript:window.__xss=2).',
+    '',
+    '```bash',
+    'sudo systemctl stop apache2 && echo ${HOME}',
+    '```'
+  ].join('\n');
+  await boot(page, { answer });
+  await page.getByRole('button', { name: 'Open the AI helper' }).click();
+  const panel = page.getByTestId('ai-panel');
+  await panel.getByPlaceholder('Describe the problem…').fill('nginx does not start');
+  await page.keyboard.press('Enter');
+
+  await expect(panel.getByRole('heading', { name: 'Why nginx stops' })).toBeVisible();
+  // PFM nests **bold** as two <strong>s; either way it is bold.
+  await expect(panel.locator('strong', { hasText: 'config test' }).first()).toBeVisible();
+  await expect(panel.locator('ol > li')).toHaveCount(2);
+  await expect(panel.locator('table td', { hasText: 'apache2' })).toBeVisible();
+  await expect(panel.getByRole('link', { name: 'the docs' })).toHaveAttribute('href', 'https://nginx.org/en/docs/');
+  await expect(panel.locator('pre', { hasText: 'echo ${HOME}' })).toBeVisible();
+  // The HTML is shown as typed, and nothing in it ran.
+  await expect(panel).toContainText('<img src=x onerror="window.__xss=1">');
+  await expect(panel.locator('img')).toHaveCount(0);
+  await expect(panel.getByRole('link', { name: 'this' })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
+});
+
 test('a dangerous command needs a second click', async ({ page }) => {
   await boot(page, { risk: 'danger' });
   await page.locator('.xterm-helper-textarea').focus();
@@ -231,6 +270,33 @@ test('Ctrl+Shift+A opens and closes the panel', async ({ page }) => {
   await page.getByTestId('ai-panel').getByPlaceholder('Describe the problem…').focus();
   await page.keyboard.press('Control+Shift+A');
   await expect(page.getByTestId('ai-panel')).toHaveCount(0);
+});
+
+test('the panel is resized at its left edge, keeps that width, and double-click resets it', async ({ page }) => {
+  await boot(page);
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.press('Control+Shift+A');
+  const panel = page.getByTestId('ai-panel');
+  await expect(panel).toBeVisible();
+  const before = (await panel.boundingBox())!.width;
+
+  const handle = (await page.getByTestId('ai-panel-resize').boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x - 150, handle.y + handle.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await panel.boundingBox())!.width).toBeGreaterThan(before + 100);
+  const wide = (await panel.boundingBox())!.width;
+
+  // Closed and opened again: still as wide.
+  await page.keyboard.press('Control+Shift+A');
+  await expect(panel).toHaveCount(0);
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.press('Control+Shift+A');
+  await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(Math.round(wide));
+
+  await page.getByTestId('ai-panel-resize').dblclick();
+  await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(Math.round(before));
 });
 
 test('Settings → AI: the key is saved and tested, never shown again', async ({ page }) => {

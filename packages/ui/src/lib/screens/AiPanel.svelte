@@ -23,7 +23,8 @@
   import CopyButton from '$lib/components/CopyButton.svelte';
   import AiCommandCard from './AiCommandCard.svelte';
   import type { CaptureResult } from './aiCapture';
-  import { aiTextParts, relativeDay } from './aiText';
+  import { relativeDay } from './aiText';
+  import AiMarkdown from './AiMarkdown.svelte';
 
   let {
     hostKey,
@@ -374,21 +375,8 @@
         {:else if entry.kind === 'assistant'}
           <div class="group/msg space-y-2">
             {#if entry.text.trim()}
-              <div class="select-text whitespace-pre-wrap break-words text-sm text-fg">
-                {#each aiTextParts(entry.text) as part, i (i)}
-                  {#if part.kind === 'block'}
-                    <div class="group/block relative my-1 whitespace-normal">
-                      <pre class="overflow-x-auto whitespace-pre rounded-lg bg-surface-well py-2 pl-2.5 pr-9 font-mono text-xs">{part.text}</pre>
-                      <CopyButton
-                        text={part.text}
-                        label="Copy code"
-                        class="absolute right-1 top-1 opacity-0 group-hover/block:opacity-100"
-                      />
-                    </div>
-                  {:else if part.kind === 'code'}
-                    <code class="rounded bg-surface-well px-1 py-px font-mono text-xs">{part.text}</code>
-                  {:else}{part.text}{/if}
-                {/each}
+              <div class="select-text break-words text-sm text-fg">
+                <AiMarkdown text={entry.text} />
               </div>
               <div class="-mt-1 flex">
                 <CopyButton text={entry.text} label="Copy answer" class="opacity-0 group-hover/msg:opacity-100" />
@@ -411,8 +399,8 @@
       {/each}
 
       {#if running}
-        <div class="select-text whitespace-pre-wrap break-words text-sm text-fg">
-          {streamed}<span class="ml-0.5 inline-block h-3 w-1.5 animate-pulse rounded-sm bg-[var(--accent)] align-middle"></span>
+        <div class="select-text break-words text-sm text-fg">
+          {#if streamed}<AiMarkdown text={streamed} />{/if}<span class="ml-0.5 inline-block h-3 w-1.5 animate-pulse rounded-sm bg-[var(--accent)] align-middle"></span>
           <!-- Until the first words arrive; the Codex CLI sends its answer only when done. -->
           {#if !streamed}<span class="ml-1.5 text-xs text-faint">Thinking…</span>{/if}
         </div>
