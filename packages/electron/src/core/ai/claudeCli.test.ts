@@ -101,6 +101,15 @@ describe('answerStreamer', () => {
     expect(deltas).toEqual(['Check', ' the di', 'sk.']);
     expect(s.shown()).toBe('Check the disk.');
   });
+
+  it('decodes umlauts the model escaped twice, waiting for an escape cut in half', () => {
+    const deltas: string[] = [];
+    const s = answerStreamer((d) => deltas.push(d));
+    // The model wrote "Aufr\\u00e4umen" in its JSON: the string holds a literal \u00e4.
+    for (const line of stream(['{"text":"Aufr\\\\u00', 'e4umen \\\\u00fc', 'ber','all","commands":[]}']).split('\n')) s.onLine(line);
+    expect(s.shown()).toBe('Aufräumen überall');
+    expect(deltas.join('')).toBe('Aufräumen überall');
+  });
 });
 
 describe('parseClaudeResult', () => {

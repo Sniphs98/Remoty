@@ -120,6 +120,28 @@ describe('AiEngine', () => {
     expect(store.entries(p.id).map((e) => e.kind)).toEqual(['user', 'assistant', 'results', 'assistant']);
   });
 
+  it('decodes umlauts the model escaped twice in its answer and command explanations', async () => {
+    settings.provider = 'claude-cli';
+    const backend = scripted('claude-cli', [
+      () => ({
+        payload: { sessionId: 'sess-1', answer: null },
+        text: 'Finale \\u00dcbersicht und zwei optionale Aufr\\u00e4umbefehle.',
+        calls: [{ callId: 'cli-1', input: { command: "printf '\\u00e4'", explanation: 'Zeigt f\\u00fcr dich', risk: 'safe' } }],
+        usage: { input: 1, output: 1 },
+        sessionId: 'sess-1'
+      })
+    ]);
+    const engine = engineWith(backend);
+    const p = engine.createProblem('web-1', { kind: 'ssh', hostLabel: 'web-1' });
+    engine.send(p.id, { text: 'Aufräumen?' });
+    await settle();
+
+    const answer = store.entries(p.id).find((e) => e.kind === 'assistant');
+    expect(answer?.kind === 'assistant' && answer.text).toBe('Finale Übersicht und zwei optionale Aufräumbefehle.');
+    // The command runs exactly as written; only its explanation is prose.
+    expect(store.commands(p.id)[0]).toMatchObject({ command: "printf '\\u00e4'", explanation: 'Zeigt für dich' });
+  });
+
   it('waits for the user when results should not go out on their own', async () => {
     settings.replyToResult = false;
     const backend = scripted('anthropic', [toolAnswer([{ id: 't1', command: 'df -h' }]), textAnswer('Disk is fine.')]);

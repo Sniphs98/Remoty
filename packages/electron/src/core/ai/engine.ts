@@ -8,6 +8,7 @@ import { maskSecrets } from './mask.js';
 import { NEW_SESSION_NOTE, systemPrompt } from './prompt.js';
 import { isRisk, localRisk, maxRisk } from './risk.js';
 import type { AiStore } from './store.js';
+import { decodeLiteralUnicodeEscapes } from './unicodeEscapes.js';
 import { type AiProviderId, type Command, type CommandOutcome, type CommandReport, type Entry, isCliProvider, type Problem, type ShellContext, usesApiKey } from './types.js';
 
 /**
@@ -46,7 +47,8 @@ const MAX_COMMAND_LENGTH = 4000;
 export function entryView(entry: Entry): EntryView {
   if (entry.kind !== 'assistant') return entry;
   const { payload: _payload, ...rest } = entry;
-  return rest;
+  // Answers stored before the text was decoded on arrival (see runTurn).
+  return { ...rest, text: decodeLiteralUnicodeEscapes(rest.text) };
 }
 
 export function problemView(problem: Problem): ProblemView {
@@ -234,7 +236,8 @@ export class AiEngine {
       store.addUsage(problemId, result.usage.input, result.usage.output);
       const entry = store.appendEntry(problemId, {
         kind: 'assistant',
-        text: result.text,
+        // A model may write umlauts and the like as `\u00fc` (escaped twice in its JSON).
+        text: decodeLiteralUnicodeEscapes(result.text),
         provider,
         model: result.model || model || 'default',
         payload: result.payload,
@@ -251,7 +254,7 @@ export class AiEngine {
           entryId: entry.id,
           callId: call.callId,
           command,
-          explanation: typeof input?.explanation === 'string' ? input.explanation : '',
+          explanation: typeof input?.explanation === 'string' ? decodeLiteralUnicodeEscapes(input.explanation) : '',
           risk: maxRisk(isRisk(input?.risk) ? input.risk : 'caution', localRisk(command)),
           state: valid ? 'proposed' : 'invalid',
           ...(valid ? {} : { note: 'The call had no usable command.' })
