@@ -17,6 +17,7 @@ import {
 } from './cliProcess.js';
 import { cliPrompt } from './history.js';
 import { CLI_ANSWER_SCHEMA, cliSystemPrompt } from './prompt.js';
+import { decodeLiteralUnicodeEscapes } from './unicodeEscapes.js';
 
 /**
  * Claude through the Claude Code CLI (`claude -p`), signed in with the user's Pro/Max
@@ -105,6 +106,9 @@ export function parseClaudeResult(stdout: string): ClaudeResult | undefined {
   return jsonObject(stdout.trim()) ?? lines.map(jsonObject).find(Boolean);
 }
 
+/** A `\uXXXX` (or surrogate pair) cut off at the end of what has arrived so far. */
+const UNFINISHED_ESCAPE = /\\(?:u[0-9a-fA-F]{0,3})?$|\\u[dD][89abAB][0-9a-fA-F]{2}(?:\\(?:u[0-9a-fA-F]{0,3})?)?$/;
+
 /**
  * Follows the stream's partial answer and reports its `text` as it grows. Claude Code
  * hands the structured answer over as a tool call whose input arrives in pieces.
@@ -121,7 +125,10 @@ export function answerStreamer(onText: (delta: string) => void): { onLine: (line
       if (e?.type === 'content_block_start' && e.content_block?.type === 'tool_use') json = '';
       else if (e?.type === 'content_block_delta' && e.delta?.type === 'input_json_delta') {
         json += e.delta.partial_json ?? '';
-        const text = partialStringField(json, 'text');
+        const raw = partialStringField(json, 'text');
+        // As the engine stores it: escapes the model wrote twice decoded. One still being
+        // written waits, so what is shown only grows.
+        const text = raw === undefined ? undefined : decodeLiteralUnicodeEscapes(raw.replace(UNFINISHED_ESCAPE, ''));
         // A second try at the answer starts over: only text past what is shown counts.
         if (text && text.length > shown.length && text.startsWith(shown)) {
           onText(text.slice(shown.length));
@@ -189,7 +196,8 @@ export function claudeCliBackend(workDir: () => string): AiBackend {
       const text = answer === undefined ? (r.result ?? '') : answerText(answer);
       // Whatever the stream has not shown yet.
       const shown = streamer.shown();
-      if (text.startsWith(shown) && text.length > shown.length) req.onText(text.slice(shown.length));
+      const final = decodeLiteralUnicodeEscapes(text);
+      if (final.startsWith(shown) && final.length > shown.length) req.onText(final.slice(shown.length));
       const u = r.usage ?? {};
       return {
         payload: { sessionId: r.session_id ?? out.sessionId, answer: answer ?? null },
