@@ -288,6 +288,27 @@ test('"New folder" makes an empty section to drag cards into; an empty folder ca
   await expect(section('Hosts')).toBeVisible();
 });
 
+test("a folder's actions show on hover; its + adds a host straight into the folder", async ({ page }) => {
+  await boot(page, [{ ...HOSTS[0], folder: 'Homelab' }, HOSTS[1]]);
+  const section = (title: string) => page.getByRole('button', { name: new RegExp(`^${title} \\d+$`) });
+  const actions = page.getByRole('button', { name: 'New host in folder Homelab' }).locator('..');
+
+  // Hidden until the pointer is over the folder's section.
+  await expect(section('Homelab')).toBeVisible();
+  await expect(actions).toHaveCSS('opacity', '0');
+  await page.locator('[draggable="true"]', { hasText: 'web-1' }).hover();
+  await expect(actions).toHaveCSS('opacity', '1');
+
+  await page.getByRole('button', { name: 'New host in folder Homelab' }).click();
+  const editor = page.getByRole('dialog', { name: 'Add host' });
+  await expect(editor.getByLabel('Folder')).toHaveValue('Homelab');
+  await editor.getByLabel('Name', { exact: true }).fill('db-1');
+  await editor.getByLabel('Hostname / IP').fill('db-1.example.com');
+  await editor.getByRole('button', { name: 'Add host' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(section('Homelab')).toContainText('2');
+});
+
 test('hosts export to a file — one, a folder, or all — and an import asks about taken names', async ({ page }) => {
   await boot(page);
   const calls = () => page.evaluate(() => (window as unknown as { __bundleCalls: unknown[][] }).__bundleCalls);

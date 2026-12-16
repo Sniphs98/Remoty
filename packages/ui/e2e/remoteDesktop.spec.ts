@@ -497,6 +497,22 @@ test('connections sit in folders: from the editor, a new folder, and by dragging
   await expect(section('Office')).toHaveCount(0);
 });
 
+test("a folder's + adds a connection straight into that folder", async ({ page }) => {
+  await boot(page, {
+    connections: [{ id: 'c1', name: 'office-pc', protocol: 'rdp', hostname: '10.0.0.5', port: 3389, hasPassword: false, folder: 'Office' }]
+  });
+  await page.getByRole('button', { name: 'Switch to Remote Desktop' }).click();
+  const actions = page.getByRole('button', { name: 'Add connection to folder Office' }).locator('..');
+  await expect(actions).toHaveCSS('opacity', '0');
+  await page.getByText('office-pc', { exact: true }).hover();
+  await expect(actions).toHaveCSS('opacity', '1');
+
+  await page.getByRole('button', { name: 'Add connection to folder Office' }).click();
+  await page.getByRole('menuitem', { name: 'New VNC connection' }).click();
+  const editor = page.getByRole('dialog', { name: 'New VNC connection' });
+  await expect(editor.getByLabel('Folder')).toHaveValue('Office');
+});
+
 test("when 1Password can't give a connection's sign-in, the tab asks for it — for this connection only", async ({ page }) => {
   await boot(page, {
     connections: [{ id: 'c1', name: 'vault-pc', protocol: 'rdp', hostname: '10.0.0.5', port: 3389, username: 'admin', passwordRef: 'op://IT/vault-pc/password', hasPassword: false }]
