@@ -41,7 +41,7 @@
   import ContextMenu from '$lib/components/ContextMenu.svelte';
 
   type Dialog =
-    | { kind: 'add'; protocol: 'rdp' | 'vnc' }
+    | { kind: 'add'; protocol: 'rdp' | 'vnc'; folder?: string }
     | { kind: 'edit'; connection: RemoteDesktopConnectionDto }
     | { kind: 'delete'; connection: RemoteDesktopConnectionDto }
     | { kind: 'newFolder' }
@@ -196,8 +196,12 @@
   // "New connection": a menu of the two kinds, so the protocol is chosen up front and the
   // editor has no switch of its own.
   let newMenu = $state<{ x: number; y: number } | null>(null);
-  function openNewMenu(e: MouseEvent): void {
+  // Set when the menu was opened from a folder's "+": the new connection then starts in
+  // that folder. Kept apart from `newMenu`, which the menu clears before it runs onSelect.
+  let newMenuFolder: string | undefined;
+  function openNewMenu(e: MouseEvent, folder?: string): void {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    newMenuFolder = folder;
     newMenu = { x: r.left, y: r.bottom + 4 };
   }
 
@@ -315,7 +319,7 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -- a drop zone for dragged
            tiles; moving a connection is also possible from its editor's Folder field. -->
       <div
-        class="mb-6 rounded-xl transition {dropTarget === section.key ? 'bg-surface-inset/60 ring-2 ring-focus' : ''}"
+        class="group/section mb-6 rounded-xl transition {dropTarget === section.key ? 'bg-surface-inset/60 ring-2 ring-focus' : ''}"
         ondragover={(e) => onDragOver(e, section.key)}
         ondragleave={() => (dropTarget = dropTarget === section.key ? null : dropTarget)}
         ondrop={(e) => onDrop(e, section.folder)}
@@ -372,32 +376,47 @@
       <span class="truncate">{title}</span>
       <span class="rounded-full bg-surface-inset px-1.5 text-[11px] font-medium text-faint">{count}</span>
     </button>
-    {#if folder && count > 0}
-      <button
-        type="button"
-        class={iconBtn}
-        title="Export the connections in {title} to a file, without passwords"
-        aria-label="Export folder {title}"
-        onclick={() =>
-          exportProfiles(
-            $remoteDesktopConnections.filter((c) => c.folder === folder).map((c) => c.id),
-            folder
-          )}
-      >
-        <Icon name="download" size={13} />
-      </button>
-    {/if}
-    <!-- Only an empty folder can go: one with connections in it would just come back. -->
-    {#if folder && count === 0}
-      <button
-        type="button"
-        class={iconBtn}
-        title="Remove the empty folder {title}"
-        aria-label="Remove folder {title}"
-        onclick={() => rdpKeptFolders.remove(folder)}
-      >
-        <Icon name="close" size={13} />
-      </button>
+    <!-- Folder actions show only while the pointer is over the section (or a button
+         has keyboard focus), so the headers stay quiet. -->
+    {#if folder}
+      <div class="flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/section:opacity-100">
+        <button
+          type="button"
+          class={iconBtn}
+          title="Add a connection to {title}"
+          aria-label="Add connection to folder {title}"
+          aria-haspopup="menu"
+          onclick={(e) => openNewMenu(e, folder)}
+        >
+          <Icon name="plus" size={13} />
+        </button>
+        {#if count > 0}
+          <button
+            type="button"
+            class={iconBtn}
+            title="Export the connections in {title} to a file, without passwords"
+            aria-label="Export folder {title}"
+            onclick={() =>
+              exportProfiles(
+                $remoteDesktopConnections.filter((c) => c.folder === folder).map((c) => c.id),
+                folder
+              )}
+          >
+            <Icon name="download" size={13} />
+          </button>
+        {:else}
+          <!-- Only an empty folder can go: one with connections in it would just come back. -->
+          <button
+            type="button"
+            class={iconBtn}
+            title="Remove the empty folder {title}"
+            aria-label="Remove folder {title}"
+            onclick={() => rdpKeptFolders.remove(folder)}
+          >
+            <Icon name="close" size={13} />
+          </button>
+        {/if}
+      </div>
     {/if}
   </div>
 {/snippet}
@@ -502,15 +521,20 @@
     x={newMenu.x}
     y={newMenu.y}
     items={[
-      { label: 'New RDP connection', icon: 'monitor', onSelect: () => (dialog = { kind: 'add', protocol: 'rdp' }) },
-      { label: 'New VNC connection', icon: 'monitor', onSelect: () => (dialog = { kind: 'add', protocol: 'vnc' }) }
+      { label: 'New RDP connection', icon: 'monitor', onSelect: () => (dialog = { kind: 'add', protocol: 'rdp', folder: newMenuFolder }) },
+      { label: 'New VNC connection', icon: 'monitor', onSelect: () => (dialog = { kind: 'add', protocol: 'vnc', folder: newMenuFolder }) }
     ]}
     onClose={() => (newMenu = null)}
   />
 {/if}
 
 {#if dialog?.kind === 'add'}
-  <RemoteDesktopEditor mode="add" initial={emptyForm(dialog.protocol)} onSubmit={submit} onCancel={() => (dialog = null)} />
+  <RemoteDesktopEditor
+    mode="add"
+    initial={{ ...emptyForm(dialog.protocol), folder: dialog.folder ?? '' }}
+    onSubmit={submit}
+    onCancel={() => (dialog = null)}
+  />
 {:else if dialog?.kind === 'edit'}
   {@const connection = dialog.connection}
   <RemoteDesktopEditor

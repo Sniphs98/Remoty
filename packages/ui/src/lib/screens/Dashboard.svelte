@@ -48,7 +48,7 @@
   import type { KeyUpgradeCheckDto } from '$lib/bindings';
 
   type Dialog =
-    | { kind: 'add' }
+    | { kind: 'add'; folder?: string }
     | { kind: 'edit'; host: HostDto }
     | { kind: 'delete'; host: HostDto }
     | { kind: 'keySetupConfirm'; host: HostDto }
@@ -490,7 +490,7 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -- a drop zone for dragged
            cards; moving a host is also possible from its editor's Folder field. -->
       <div
-        class="mb-6 rounded-xl transition {dropTarget === section.key ? 'bg-surface-inset/60 ring-2 ring-focus' : ''}"
+        class="group/section mb-6 rounded-xl transition {dropTarget === section.key ? 'bg-surface-inset/60 ring-2 ring-focus' : ''}"
         ondragover={(e) => onDragOver(e, section.key)}
         ondragleave={() => (dropTarget = dropTarget === section.key ? null : dropTarget)}
         ondrop={(e) => onDrop(e, section.folder)}
@@ -552,28 +552,42 @@
     <span class="truncate">{title}</span>
     <span class="rounded-full bg-surface-inset px-1.5 text-[11px] font-medium text-faint">{count}</span>
   </button>
-  {#if folder && count > 0}
-    <button
-      type="button"
-      class={iconBtn}
-      title="Export the hosts in {title} to a file, without passwords or keys"
-      aria-label="Export folder {title}"
-      onclick={() => exportHosts($hosts.filter((h) => h.folder === folder).map((h) => h.name), folder)}
-    >
-      <Icon name="download" size={13} />
-    </button>
-  {/if}
-  <!-- Only an empty folder can go: one with hosts in it would just come back. -->
-  {#if folder && count === 0}
-    <button
-      type="button"
-      class={iconBtn}
-      title="Remove the empty folder {title}"
-      aria-label="Remove folder {title}"
-      onclick={() => keptFolders.remove(folder)}
-    >
-      <Icon name="close" size={13} />
-    </button>
+  <!-- Folder actions show only while the pointer is over the section (or a button
+       has keyboard focus), so the headers stay quiet. -->
+  {#if folder}
+    <div class="flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/section:opacity-100">
+      <button
+        type="button"
+        class={iconBtn}
+        title="Add a host to {title}"
+        aria-label="New host in folder {title}"
+        onclick={() => (dialog = { kind: 'add', folder })}
+      >
+        <Icon name="plus" size={13} />
+      </button>
+      {#if count > 0}
+        <button
+          type="button"
+          class={iconBtn}
+          title="Export the hosts in {title} to a file, without passwords or keys"
+          aria-label="Export folder {title}"
+          onclick={() => exportHosts($hosts.filter((h) => h.folder === folder).map((h) => h.name), folder)}
+        >
+          <Icon name="download" size={13} />
+        </button>
+      {:else}
+        <!-- Only an empty folder can go: one with hosts in it would just come back. -->
+        <button
+          type="button"
+          class={iconBtn}
+          title="Remove the empty folder {title}"
+          aria-label="Remove folder {title}"
+          onclick={() => keptFolders.remove(folder)}
+        >
+          <Icon name="close" size={13} />
+        </button>
+      {/if}
+    </div>
   {/if}
   </div>
 {/snippet}
@@ -835,7 +849,13 @@
     </form>
   </Modal>
 {:else if dialog?.kind === 'add'}
-  <HostEditor mode="add" initial={emptyForm()} onSubmit={submit} onCancel={() => (dialog = null)} />
+  <!-- From a folder's "+" the new host starts in that folder. -->
+  <HostEditor
+    mode="add"
+    initial={{ ...emptyForm(), folder: dialog.folder ?? '' }}
+    onSubmit={submit}
+    onCancel={() => (dialog = null)}
+  />
 {:else if dialog?.kind === 'edit'}
   {@const host = dialog.host}
   <HostEditor
