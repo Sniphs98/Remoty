@@ -52,8 +52,13 @@ export function checkForAppUpdate(): ReturnType<typeof checkForUpdate> {
 
 async function downloadUpdate(state: GuiState): Promise<void> {
   autoUpdater.autoDownload = false;
-  // A downloaded update the user never restarts for still installs when they quit.
-  autoUpdater.autoInstallOnAppQuit = true;
+  // Only "Restart" installs. Installing on quit as well (electron-updater's default) runs
+  // the installer silently in the background after the window has closed: half a minute
+  // with nothing on screen, during which the old version is already removed. Anyone who
+  // opens Remoty again in that time (or shuts the PC down) interrupts it halfway and is
+  // left with a broken installation. Skipped, the download simply stays cached: the next
+  // start offers the update again, and "Update now" finds it already downloaded.
+  autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.logger = null;
 
   const onProgress = (p: ProgressInfo): void =>
