@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { APP_ORIGIN, registerAppProtocolHandler, registerAppScheme } from './appProtocol.js';
 import { installApplicationMenu } from './applicationMenu.js';
+import { registerTitleBarIpc, titleBarOptions } from './titleBar.js';
 import { closeAi, registerAiIpc } from './ipc/ai.js';
 import { registerAutomationsIpc } from './ipc/automations.js';
 import { registerConnectionBundlesIpc } from './ipc/connectionBundles.js';
@@ -74,6 +75,7 @@ function createWindow(): BrowserWindow {
     minHeight: 560,
     backgroundColor: BACKGROUND_COLOR,
     show: false,
+    ...titleBarOptions(),
     webPreferences: {
       preload: join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -194,6 +196,7 @@ app.whenReady().then(async () => {
   registerHostsIpc(ipcMain, state);
   registerSettingsIpc(ipcMain);
   registerSystemIpc(ipcMain);
+  registerTitleBarIpc(ipcMain);
   registerTerminalIpc(ipcMain, state);
   registerSftpIpc(ipcMain, state);
   registerSudoIpc(ipcMain, state);

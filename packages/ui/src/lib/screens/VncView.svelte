@@ -255,7 +255,7 @@
     'transition hover:border-strong hover:bg-accent hover:text-accent-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus';
 </script>
 
-<div class="absolute inset-0 flex flex-col bg-surface {active ? '' : 'hidden'}" style="padding-top: var(--titlebar-h);">
+<div class="absolute inset-0 flex flex-col bg-surface {active ? '' : 'hidden'}">
   <div class="flex shrink-0 items-center gap-2 border-b border-default px-4 py-2 text-xs">
     <Icon name="monitor" size={14} />
     <span class="font-medium">{session.hostName}</span>

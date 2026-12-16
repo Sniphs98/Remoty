@@ -68,9 +68,7 @@
       {/each}
 
       {#if selectorActive}
-        <!-- Inset the scroll container (not the content) below the macOS title-bar strip,
-             so selector content scrolls within its pane and never under the traffic lights. -->
-        <div class="absolute inset-0 pt-[var(--titlebar-h)]">
+        <div class="absolute inset-0">
           <div class="h-full overflow-auto overscroll-contain">
             {#if $activeEntity.kind === 'dashboard'}
               <Dashboard />

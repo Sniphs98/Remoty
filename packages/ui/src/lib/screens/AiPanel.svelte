@@ -276,7 +276,7 @@
 </script>
 
 <aside class="flex h-full w-full flex-col bg-surface-panel" aria-label="AI helper" data-testid="ai-panel">
-  <header class="flex items-center gap-1 border-b border-default px-3 py-2" style="padding-top: max(var(--titlebar-h), 0.5rem);">
+  <header class="flex items-center gap-1 border-b border-default px-3 py-2">
     <span class="text-accent"><Icon name="sparkle" size={15} /></span>
     {#if view === 'list'}
       <p class="min-w-0 flex-1 truncate text-sm font-medium">Problems on {hostLabel}</p>
