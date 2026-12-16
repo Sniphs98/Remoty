@@ -513,6 +513,30 @@ test("a folder's + adds a connection straight into that folder", async ({ page }
   await expect(editor.getByLabel('Folder')).toHaveValue('Office');
 });
 
+test("a folder's gear renames it, and its connections move with it", async ({ page }) => {
+  await boot(page, {
+    connections: [{ id: 'c1', name: 'office-pc', protocol: 'rdp', hostname: '10.0.0.5', port: 3389, hasPassword: false, folder: 'Office' }]
+  });
+  await page.getByRole('button', { name: 'Switch to Remote Desktop' }).click();
+  await page.getByRole('button', { name: 'Settings for folder Office' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Folder settings' });
+  await dialog.getByLabel('Name', { exact: true }).fill('Büro');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __rdpConnections: { connections: Array<{ id: string; folder?: string }> } }).__rdpConnections.connections.find(
+            (c) => c.id === 'c1'
+          )?.folder
+      )
+    )
+    .toBe('Büro');
+  await expect(page.getByRole('button', { name: /^Büro \d+$/ })).toContainText('1');
+  await expect(page.getByRole('button', { name: /^Office \d+$/ })).toHaveCount(0);
+});
+
 test("when 1Password can't give a connection's sign-in, the tab asks for it — for this connection only", async ({ page }) => {
   await boot(page, {
     connections: [{ id: 'c1', name: 'vault-pc', protocol: 'rdp', hostname: '10.0.0.5', port: 3389, username: 'admin', passwordRef: 'op://IT/vault-pc/password', hasPassword: false }]

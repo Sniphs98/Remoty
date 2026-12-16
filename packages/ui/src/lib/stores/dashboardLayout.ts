@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import { moveFolder, NO_FOLDER_PREFS, renameIn, type FolderPrefs, type FolderSort } from '$lib/screens/dashboardSections';
 
 // Which dashboard sections are collapsed (keys from screens/dashboardSections.ts). A
 // per-machine view preference, so localStorage is enough: losing it just opens every
@@ -30,6 +31,15 @@ function createCollapsedSections(storageKey: string) {
         const next = new Set(keys);
         if (next.has(key)) next.delete(key);
         else next.add(key);
+        save(storageKey, next);
+        return next;
+      });
+    },
+    /** Keeps a renamed folder's section collapsed (or not) under its new key. */
+    rename(from: string, to: string): void {
+      update((keys) => {
+        if (!keys.has(from)) return keys;
+        const next = new Set([...keys].map((k) => (k === from ? to : k)));
         save(storageKey, next);
         return next;
       });
@@ -106,12 +116,74 @@ function createKeptFolders(settingsKey: string) {
     },
     remove(name: string): void {
       change((folders) => folders.filter((f) => f !== name));
+    },
+    rename(from: string, to: string): void {
+      change((folders) => [...new Set(renameIn(folders, from, to))]);
     }
   };
 }
 
 export const keptFolders = createKeptFolders('dashboardFolders');
 export const rdpKeptFolders = createKeptFolders('remoteDesktopFolders');
+
+// How the folders are arranged (the gear in a folder's header): their order, and which
+// ones list their cards by name. Saved in the settings store next to the kept folders.
+function createFolderPrefs(settingsKey: string) {
+  const { subscribe, update } = writable<FolderPrefs>(NO_FOLDER_PREFS);
+  let loading: Promise<void> | undefined;
+
+  function load(): Promise<void> {
+    loading ??= (async () => {
+      try {
+        const saved = await (await settings()).get<unknown>(settingsKey);
+        if (saved && typeof saved === 'object') {
+          const { order, sort } = saved as Partial<FolderPrefs>;
+          update(() => ({
+            order: Array.isArray(order) ? order.filter((f): f is string => typeof f === 'string') : [],
+            sort: Object.fromEntries(
+              Object.entries(sort && typeof sort === 'object' ? sort : {}).filter(([, v]) => v === 'name')
+            ) as Record<string, FolderSort>
+          }));
+        }
+      } catch {
+        // No Electron bridge: alphabetical, as saved.
+      }
+    })();
+    return loading;
+  }
+
+  function change(fn: (prefs: FolderPrefs) => FolderPrefs): Promise<void> {
+    return load().then(() =>
+      update((prefs) => {
+        const next = fn(prefs);
+        void settings()
+          .then((s) => s.set(settingsKey, next))
+          .catch(() => {
+            // No Electron bridge (tests): kept for this run only.
+          });
+        return next;
+      })
+    );
+  }
+
+  return {
+    subscribe,
+    load,
+    /** Saves a folder's settings: its name (renamed everywhere it is listed), its
+     *  place in `shown` (every folder, top first, as on screen now) and its sort. */
+    apply(from: string, to: string, shown: string[], position: number, sort: FolderSort): Promise<void> {
+      return change((prefs) => {
+        const sorts = { ...prefs.sort };
+        delete sorts[from];
+        if (sort === 'name') sorts[to] = 'name';
+        return { order: moveFolder(renameIn(shown, from, to), to, position), sort: sorts };
+      });
+    }
+  };
+}
+
+export const folderPrefs = createFolderPrefs('dashboardFolderPrefs');
+export const rdpFolderPrefs = createFolderPrefs('remoteDesktopFolderPrefs');
 
 // Whether the dashboard shows only the hosts that are online, or all of them. Remembered
 // on this machine, like the collapsed sections.

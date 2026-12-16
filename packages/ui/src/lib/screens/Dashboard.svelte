@@ -12,8 +12,9 @@
   import { Surface, Chip, StatusDot, Icon, Button, statusToken } from '$lib/theme';
   import { serverCards, filterHosts, formatLastSeen, onlineCards, QUICK_ACTIONS, type ServerCard } from './serverCard';
   import { statuses } from '$lib/stores/statuses';
-  import { folderNameProblem, folderNames, groupCards, LOCAL_KEY } from './dashboardSections';
-  import { collapsedSections, keptFolders, onlineOnly } from '$lib/stores/dashboardLayout';
+  import { folderNameProblem, folderNames, groupCards, LOCAL_KEY, orderFolders, type FolderSort } from './dashboardSections';
+  import { collapsedSections, folderPrefs, keptFolders, onlineOnly } from '$lib/stores/dashboardLayout';
+  import FolderSettingsDialog from '$lib/components/FolderSettingsDialog.svelte';
   import { spawnSession, spawnLocalTerminal } from '$lib/stores/navigation';
   import { streamerMode, displayHostname } from '$lib/stores/streamer';
   import { addressLine } from './onePasswordRef';
@@ -55,6 +56,7 @@
     | { kind: 'keyUpgradeConfirm'; host: HostDto }
     | { kind: 'zshConfirm'; host: HostDto }
     | { kind: 'newFolder' }
+    | { kind: 'folderSettings'; folder: string }
     | { kind: 'import'; preview: ConnectionImportPreviewDto };
 
   let dialog = $state<Dialog | null>(null);
@@ -113,9 +115,29 @@
   const visibleCards = $derived(filterHosts($onlineOnly ? onlineCards($serverCards, $statuses) : $serverCards, query));
   // Accordion sections: a folder each, then the hosts in none (dashboardSections.ts).
   // Kept folders show even when empty — except while searching, where only matches count.
-  const sections = $derived(groupCards(visibleCards, query.trim() || $onlineOnly ? [] : $keptFolders));
+  const sections = $derived(groupCards(visibleCards, query.trim() || $onlineOnly ? [] : $keptFolders, $folderPrefs));
   // Every folder a host is in is kept, so it outlives its last card (dragged out).
   $effect(() => keptFolders.keepAll(folderNames($hosts)));
+
+  // Every folder, top first, as the sections show them when nothing is filtered.
+  const allFolders = $derived(orderFolders(folderNames([...$hosts, ...$keptFolders.map((folder) => ({ folder }))]), $folderPrefs.order));
+
+  /** The gear's dialog saved: rename (moving every host in it), place and sort. */
+  async function saveFolderSettings(from: string, to: string, position: number, sort: FolderSort): Promise<void> {
+    if (to !== from) {
+      // Kept first, so the folder doesn't linger as an empty one while hosts move.
+      keptFolders.rename(from, to);
+      collapsedSections.rename(`folder:${from}`, `folder:${to}`);
+      for (const host of get(hosts).filter((h) => (h.folder ?? '').trim() === from)) {
+        const result = formToInput({ ...formFromHost(host), folder: to });
+        if (!result.ok) throw new Error(`${host.name}: ${result.error}`);
+        await saveHost(result.input);
+      }
+      await reloadHosts();
+    }
+    await folderPrefs.apply(from, to, allFolders, position, sort);
+    dialog = null;
+  }
 
   // Export/import of hosts as a file to share (connectionBundles.ts in the main process):
   // never with a password or key path; 1Password references and jump hosts come along.
@@ -173,6 +195,7 @@
   let localShells = $state<TerminalProfileDto[]>([]);
   onMount(() => {
     void keptFolders.load();
+    void folderPrefs.load();
     terminalProfiles().then(
       (list) => (localShells = Array.isArray(list) ? list : []),
       () => (localShells = [])
@@ -565,6 +588,15 @@
       >
         <Icon name="plus" size={13} />
       </button>
+      <button
+        type="button"
+        class={iconBtn}
+        title="Folder settings: name, position, sorting"
+        aria-label="Settings for folder {title}"
+        onclick={() => (dialog = { kind: 'folderSettings', folder })}
+      >
+        <Icon name="settings" size={13} />
+      </button>
       {#if count > 0}
         <button
           type="button"
@@ -848,6 +880,16 @@
       </div>
     </form>
   </Modal>
+{:else if dialog?.kind === 'folderSettings'}
+  {@const folder = dialog.folder}
+  <FolderSettingsDialog
+    {folder}
+    folders={allFolders}
+    sort={$folderPrefs.sort[folder] ?? 'saved'}
+    noun="hosts"
+    onSave={(to, position, sort) => saveFolderSettings(folder, to, position, sort)}
+    onCancel={() => (dialog = null)}
+  />
 {:else if dialog?.kind === 'add'}
   <!-- From a folder's "+" the new host starts in that folder. -->
   <HostEditor

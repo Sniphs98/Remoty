@@ -30,8 +30,9 @@
     formToInput,
     fromOnePassword
   } from './remoteDesktopForm';
-  import { folderNameProblem, folderNames, groupByFolder } from './dashboardSections';
-  import { rdpCollapsedSections, rdpKeptFolders } from '$lib/stores/dashboardLayout';
+  import { folderNameProblem, folderNames, groupByFolder, orderFolders, type FolderSort } from './dashboardSections';
+  import FolderSettingsDialog from '$lib/components/FolderSettingsDialog.svelte';
+  import { rdpCollapsedSections, rdpFolderPrefs, rdpKeptFolders } from '$lib/stores/dashboardLayout';
   import { addressLine } from './onePasswordRef';
   import { streamerMode, displayHostname } from '$lib/stores/streamer';
   import RemoteDesktopEditor from './RemoteDesktopEditor.svelte';
@@ -45,6 +46,7 @@
     | { kind: 'edit'; connection: RemoteDesktopConnectionDto }
     | { kind: 'delete'; connection: RemoteDesktopConnectionDto }
     | { kind: 'newFolder' }
+    | { kind: 'folderSettings'; folder: string }
     | { kind: 'import'; preview: ConnectionImportPreviewDto };
 
   // Search: a round toggle slides a filter field out to its left, as on the dashboard.
@@ -60,7 +62,7 @@
   // A section per folder, then the connections in none. Kept folders show even when
   // empty — except while searching, where only matches count.
   const sections = $derived(
-    groupByFolder(filtered, (c) => c, query.trim() ? [] : $rdpKeptFolders, 'Connections')
+    groupByFolder(filtered, (c) => c, query.trim() ? [] : $rdpKeptFolders, 'Connections', $rdpFolderPrefs)
   );
   // Every folder a connection is in is kept, so it outlives its last tile (dragged out).
   $effect(() => rdpKeptFolders.keepAll(folderNames($remoteDesktopConnections)));
@@ -77,6 +79,7 @@
 
   onMount(() => {
     void rdpKeptFolders.load();
+    void rdpFolderPrefs.load();
     void refresh();
   });
 
@@ -150,6 +153,28 @@
     } catch (err) {
       lastError.set(message(err));
     }
+  }
+
+  // Every folder, top first, as the sections show them when nothing is filtered.
+  const allFolders = $derived(
+    orderFolders(folderNames([...$remoteDesktopConnections, ...$rdpKeptFolders.map((folder) => ({ folder }))]), $rdpFolderPrefs.order)
+  );
+
+  /** The gear's dialog saved: rename (moving every connection in it), place and sort. */
+  async function saveFolderSettings(from: string, to: string, position: number, sort: FolderSort): Promise<void> {
+    if (to !== from) {
+      rdpKeptFolders.rename(from, to);
+      rdpCollapsedSections.rename(`folder:${from}`, `folder:${to}`);
+      for (const connection of get(remoteDesktopConnections).filter((c) => (c.folder ?? '').trim() === from)) {
+        // The form leaves the password blank, which keeps the stored one.
+        const result = formToInput({ ...formFromConnection(connection), folder: to });
+        if (!result.ok) throw new Error(`${connection.name}: ${result.error}`);
+        await saveRemoteDesktopConnection(result.input);
+      }
+      remoteDesktopConnections.set(await listRemoteDesktopConnections());
+    }
+    await rdpFolderPrefs.apply(from, to, allFolders, position, sort);
+    dialog = null;
   }
 
   async function submit(input: RemoteDesktopConnectionInputDto): Promise<void> {
@@ -390,6 +415,15 @@
         >
           <Icon name="plus" size={13} />
         </button>
+        <button
+          type="button"
+          class={iconBtn}
+          title="Folder settings: name, position, sorting"
+          aria-label="Settings for folder {title}"
+          onclick={() => (dialog = { kind: 'folderSettings', folder })}
+        >
+          <Icon name="settings" size={13} />
+        </button>
         {#if count > 0}
           <button
             type="button"
@@ -555,6 +589,16 @@
       showNotice(importSummary(result));
       void refresh();
     }}
+  />
+{:else if dialog?.kind === 'folderSettings'}
+  {@const folder = dialog.folder}
+  <FolderSettingsDialog
+    {folder}
+    folders={allFolders}
+    sort={$rdpFolderPrefs.sort[folder] ?? 'saved'}
+    noun="connections"
+    onSave={(to, position, sort) => saveFolderSettings(folder, to, position, sort)}
+    onCancel={() => (dialog = null)}
   />
 {:else if dialog?.kind === 'newFolder'}
   <Modal label="New folder" onClose={() => (dialog = null)}>
