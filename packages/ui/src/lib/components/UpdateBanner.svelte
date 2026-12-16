@@ -92,7 +92,7 @@
             <p class="truncate text-xs text-muted">The app closes and opens again by itself.</p>
           {:else if dl.phase === 'ready'}
             <p class="text-sm font-medium">v{dl.version} is ready to install</p>
-            <p class="truncate text-xs text-muted">Restart now, or it installs the next time you quit.</p>
+            <p class="truncate text-xs text-muted">It installs when you click Restart.</p>
           {:else if dl.phase === 'failed'}
             <p class="text-sm font-medium">The update couldn't be downloaded</p>
             <p class="truncate text-xs text-muted" title={dl.error}>{dl.error}</p>
