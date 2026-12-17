@@ -119,17 +119,14 @@
       {#if ready}
         <Select
           value={currentLanguage}
-          onchange={(e: Event) => {
-            currentLanguage = (e.currentTarget as HTMLSelectElement).value;
+          onValueChange={(v) => {
+            currentLanguage = v;
             setLanguage?.(currentLanguage);
           }}
-          class="shrink-0 rounded-md bg-surface-inset py-1 pl-2 text-xs text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          class="w-40 shrink-0 rounded-md bg-surface-inset px-2 py-1 text-xs text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus"
           aria-label="Language"
-        >
-          {#each languages as l (l.id)}
-            <option value={l.id}>{l.label}</option>
-          {/each}
-        </Select>
+          options={languages.map((l) => ({ value: l.id, label: l.label }))}
+        />
       {:else}
         <span class="shrink-0 text-xs text-faint">{language}</span>
       {/if}

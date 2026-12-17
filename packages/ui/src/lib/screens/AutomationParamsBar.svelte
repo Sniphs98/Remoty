@@ -72,16 +72,16 @@
       />
       <Select
         value={param.kind}
-        onchange={(e: Event & { currentTarget: HTMLSelectElement }) =>
-          ctx.updateParam(param.name, { kind: e.currentTarget.value as AutomationParamKindDto })}
+        onValueChange={(v) => ctx.updateParam(param.name, { kind: v as AutomationParamKindDto })}
         class="{chipField} text-muted"
         aria-label="Parameter {i + 1} kind"
-      >
-        <option value="text">text</option>
-        <option value="host" disabled={hostTakenElsewhere(i)}>host</option>
-        <option value="choice">choice</option>
-        <option value="fixed">fixed</option>
-      </Select>
+        options={[
+          { value: 'text', label: 'text' },
+          { value: 'host', label: 'host', disabled: hostTakenElsewhere(i) },
+          { value: 'choice', label: 'choice' },
+          { value: 'fixed', label: 'fixed' }
+        ]}
+      />
       {#if param.kind === 'choice'}
         <span class="text-xs text-faint">:</span>
         <!-- Kept as typed (split on commas, not trimmed) so the text round-trips while typing;

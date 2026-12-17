@@ -163,6 +163,9 @@ These conventions are enforced in code review and by CI.
   unit-testable without a running Electron instance.
 - Only semantic color tokens — no hardcoded hex/rgb/hsl in `.svelte` files
   (enforced by `theme/no-hardcoded-hex.test.ts`).
+- Dropdowns use `components/Select.svelte` (shadcn-svelte's Select on bits-ui, in
+  `components/ui/select`), never a native `<select>` (enforced by
+  `components/select.test.ts`). In e2e tests, use `pick`/`expectChoice` from `e2e/select.ts`.
 
 ### Cross-platform
 

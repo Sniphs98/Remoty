@@ -121,16 +121,12 @@
       <span class="shrink-0">Distribution</span>
       <div class="ml-auto min-w-0 flex-1">
         <Select
-          value={data.wslDistro}
-          onchange={(e: Event) => updateNodeData(id, { wslDistro: (e.currentTarget as HTMLSelectElement).value })}
+          value={data.wslDistro ?? ''}
+          onValueChange={(v) => updateNodeData(id, { wslDistro: v })}
           class="w-full rounded bg-surface-inset px-1.5 py-0.5 text-[11px] text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus"
           aria-label="WSL distribution"
-        >
-          <option value="">Default</option>
-          {#each distroChoices as distro (distro)}
-            <option value={distro}>{distro}</option>
-          {/each}
-        </Select>
+          options={[{ value: '', label: 'Default' }, ...distroChoices.map((d) => ({ value: d, label: d }))]}
+        />
       </div>
     </label>
   {/if}

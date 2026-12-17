@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { expectChoice, pick } from './select';
 
 // Remote Desktop (RDP here; VNC has its own spec, vnc.spec.ts): a new sidebar area,
 // reached via the top SSH/Remote Desktop switch, that manages RDP connection profiles
@@ -265,17 +266,17 @@ test('a connection through an SSH host, with display and device settings', async
   const editor = page.getByRole('dialog', { name: 'New RDP connection' });
   await editor.getByLabel('Name', { exact: true }).fill('behind-bastion');
   await editor.getByLabel('Hostname / IP').fill('10.20.0.5');
-  await editor.getByRole('combobox', { name: 'Connect' }).selectOption('bastion');
+  await pick(editor.getByRole('combobox', { name: 'Connect' }), 'bastion');
   await expect(editor.getByText('Hostname and port are as seen from bastion.')).toBeVisible();
 
   // Display & devices sits next to the connection fields, always open.
   const settings = editor.getByRole('region', { name: 'Display & devices' });
   const name = editor.getByLabel('Name', { exact: true });
   expect((await settings.boundingBox())!.x).toBeGreaterThan((await name.boundingBox())!.x + 200);
-  await editor.getByRole('combobox', { name: 'Display' }).selectOption('window');
+  await pick(editor.getByRole('combobox', { name: 'Display' }), 'window');
   await editor.getByLabel('Width').fill('1600');
   await editor.getByLabel('Height').fill('90');
-  await editor.getByLabel('Sound').selectOption('off');
+  await pick(editor.getByLabel('Sound'), 'off');
   await editor.getByRole('switch', { name: 'Share the clipboard' }).click();
   await expect(editor.getByRole('switch', { name: 'Share the clipboard' })).toHaveAttribute('aria-checked', 'false');
   await editor.getByRole('switch', { name: 'Share my drives' }).click();
@@ -313,7 +314,7 @@ test('a connection through an SSH host, with display and device settings', async
   await page.getByRole('button', { name: 'Edit behind-bastion' }).click();
   const edit = page.getByRole('dialog', { name: 'Edit RDP connection' });
   await expect(edit.getByLabel('Width')).toHaveValue('1600');
-  await expect(edit.getByRole('combobox', { name: 'Connect' })).toHaveValue('bastion');
+  await expectChoice(edit.getByRole('combobox', { name: 'Connect' }), 'bastion');
 });
 
 test('a launch that fails says why', async ({ page }) => {

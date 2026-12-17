@@ -80,11 +80,9 @@
             <Select
               bind:value={values[param.name]}
               class="w-full rounded-lg bg-surface-inset px-3 py-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus"
-            >
-              {#each param.options ?? [] as option (option)}
-                <option value={option}>{option}</option>
-              {/each}
-            </Select>
+              aria-label={param.label || param.name}
+              options={(param.options ?? []).map((o) => ({ value: o, label: o }))}
+            />
           </label>
         {:else}
           <label class="block space-y-1 text-xs font-medium text-muted">

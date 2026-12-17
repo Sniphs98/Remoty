@@ -82,20 +82,25 @@
     {#if others.length > 0}
       <label class="block space-y-1 text-xs font-medium text-muted">
         <span>Position</span>
-        <Select bind:value={position} class={field}>
-          <option value="0">At the top</option>
-          {#each others as other, i (other)}
-            <option value={String(i + 1)}>After {other}</option>
-          {/each}
-        </Select>
+        <Select
+          bind:value={position}
+          class={field}
+          aria-label="Position"
+          options={[{ value: '0', label: 'At the top' }, ...others.map((other, i) => ({ value: String(i + 1), label: `After ${other}` }))]}
+        />
       </label>
     {/if}
     <label class="block space-y-1 text-xs font-medium text-muted">
       <span>Sort {noun}</span>
-      <Select bind:value={sortBy} class={field}>
-        <option value="saved">As added</option>
-        <option value="name">By name (A–Z)</option>
-      </Select>
+      <Select
+        bind:value={sortBy as string}
+        class={field}
+        aria-label="Sort {noun}"
+        options={[
+          { value: 'saved', label: 'As added' },
+          { value: 'name', label: 'By name (A–Z)' }
+        ]}
+      />
     </label>
     {#if name.trim() !== folder}
       <p class="text-xs text-faint">Renaming moves every one of its {noun} to the new name.</p>

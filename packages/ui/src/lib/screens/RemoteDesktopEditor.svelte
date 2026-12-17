@@ -192,12 +192,12 @@
 
       <label class={label}>
         <span>Connect</span>
-        <Select bind:value={fields.viaHost} class={field}>
-          <option value="">Directly</option>
-          {#each tunnelHosts as name (name)}
-            <option value={name}>Through SSH host {name}</option>
-          {/each}
-        </Select>
+        <Select
+          bind:value={fields.viaHost}
+          class={field}
+          aria-label="Connect"
+          options={[{ value: '', label: 'Directly' }, ...tunnelHosts.map((name) => ({ value: name, label: `Through SSH host ${name}` }))]}
+        />
       </label>
       {#if fields.viaHost}
         <p class="-mt-2 text-xs text-faint">
@@ -329,20 +329,30 @@
           <div class="grid grid-cols-2 gap-3">
             <label class={label}>
               <span>Display</span>
-              <Select bind:value={fields.display} class={field}>
-                <option value="">Client default</option>
-                <option value="fullscreen">Full screen</option>
-                <option value="fit">Fit to screen</option>
-                <option value="window">Window</option>
-              </Select>
+              <Select
+                bind:value={fields.display}
+                class={field}
+                aria-label="Display"
+                options={[
+                  { value: '', label: 'Client default' },
+                  { value: 'fullscreen', label: 'Full screen' },
+                  { value: 'fit', label: 'Fit to screen' },
+                  { value: 'window', label: 'Window' }
+                ]}
+              />
             </label>
             <label class={label}>
               <span>Sound</span>
-              <Select bind:value={fields.audio} class={field}>
-                <option value="local">On this computer</option>
-                <option value="remote">On the remote computer</option>
-                <option value="off">Don't play</option>
-              </Select>
+              <Select
+                bind:value={fields.audio}
+                class={field}
+                aria-label="Sound"
+                options={[
+                  { value: 'local', label: 'On this computer' },
+                  { value: 'remote', label: 'On the remote computer' },
+                  { value: 'off', label: "Don't play" }
+                ]}
+              />
             </label>
             {#if fields.display === 'window'}
               <label class={label}>
