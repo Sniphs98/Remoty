@@ -14,12 +14,11 @@
         } catch (e) {
           document.documentElement.setAttribute('data-theme', 'dark');
         }
-        // Reserve the overlay title-bar inset only on macOS (--titlebar-h), where the
-        // window uses an overlay title bar with the traffic lights drawn over the app.
+        // Which window buttons the custom title bar has to leave room for (app.css).
         try {
-          if (/Mac/.test(navigator.userAgent)) {
-            document.documentElement.setAttribute('data-os', 'macos');
-          }
+          var ua = navigator.userAgent;
+          var os = /Mac/.test(ua) ? 'macos' : /Windows/.test(ua) ? 'windows' : /Linux|X11/.test(ua) ? 'linux' : '';
+          if (os) document.documentElement.setAttribute('data-os', os);
         } catch (e) {}
       })();
     </script>

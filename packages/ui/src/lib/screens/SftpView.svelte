@@ -1215,7 +1215,7 @@
 
 <!-- bg-surface fills behind the macOS traffic lights (no seam); the pt insets the
      panes below them. -->
-<div class="absolute inset-0 flex flex-col bg-surface pt-[var(--titlebar-h)] {active ? '' : 'hidden'}">
+<div class="absolute inset-0 flex flex-col bg-surface {active ? '' : 'hidden'}">
   {#if openError}
     <div class="flex flex-1 flex-col items-center justify-center gap-2 p-10 text-center">
       <p class="font-medium">Could not open SFTP on {session.hostName}</p>
