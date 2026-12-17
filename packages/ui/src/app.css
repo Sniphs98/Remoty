@@ -86,21 +86,25 @@
   --surface-well: #2c2c2c;
 }
 
-/* Overlay title-bar inset: on macOS the window draws the traffic lights over the
-   app (frameless, hiddenTitle), so the shell reserves a draggable strip at the top.
-   Zero elsewhere — Windows/Linux keep their native title bar. Set on <html> by the
-   app.html pre-paint script so there is no layout shift. */
+/* The app draws its own title bar (TitleBar.svelte) on every platform: the OS bar is
+   hidden and the window buttons sit over this strip — the traffic lights on the left on
+   macOS, a native overlay on the right on Windows/Linux. Must match TITLE_BAR_HEIGHT in
+   packages/electron/src/titleBar.ts. --appbar-inset-* keep the strip's own controls
+   clear of those buttons; data-os is set on <html> by the app.html pre-paint script. */
 :root {
-  --titlebar-h: 0px;
-  /* Collapsed sidebar width. The macOS traffic lights are anchored to the window, not
-     to the layout, and the cluster runs to x=69px — past a 3.5rem rail, whose right
-     border lands on the green button's left edge and leaves it over the content pane.
-     5rem holds the whole cluster; the other platforms have no lights to clear. */
+  --appbar-h: 2.25rem;
+  --appbar-inset-left: 0px;
+  --appbar-inset-right: 0px;
+  /* Collapsed sidebar width. */
   --rail-w: 3.5rem;
 }
 :root[data-os='macos'] {
-  --titlebar-h: 1.75rem;
-  --rail-w: 5rem;
+  --appbar-inset-left: 5rem;
+}
+:root[data-os='windows'],
+:root[data-os='linux'] {
+  /* The native minimise/maximise/close overlay is ~138px wide. */
+  --appbar-inset-right: 9rem;
 }
 
 html,

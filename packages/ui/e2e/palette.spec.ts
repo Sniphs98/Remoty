@@ -115,3 +115,17 @@ test('the host picker can show only the hosts that are online, and remembers it'
   await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Online only' })).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('the title-bar search field opens the palette and shows its shortcut', async ({ page }) => {
+  await bootWithHosts(page);
+
+  const search = page.getByRole('button', { name: 'Search hosts and sessions' });
+  await expect(search).toBeVisible();
+  // Off macOS the hint reads Ctrl+K.
+  await expect(search).toContainText('Ctrl+K');
+
+  await search.click();
+  const dialog = page.getByRole('dialog', { name: 'Command palette' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('textbox')).toBeFocused();
+});

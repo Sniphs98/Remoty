@@ -102,7 +102,7 @@
 </script>
 
 <aside
-  class="col-start-1 row-start-1 flex h-full flex-col overflow-hidden border-r border-default bg-surface pt-[var(--titlebar-h)]"
+  class="col-start-1 row-start-2 flex h-full flex-col overflow-hidden border-r border-default bg-surface"
 >
   <header
     class="flex items-center gap-3 px-3 pt-4 {$sidebarCollapsed ? 'justify-center' : ''}"

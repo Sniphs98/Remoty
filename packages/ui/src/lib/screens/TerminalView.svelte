@@ -522,7 +522,7 @@
        handling lives in xterm; this only replaces the browser's context menu. -->
   <div
     class="h-full w-full"
-    style="padding: max(var(--titlebar-h), 0.75rem) 0.5rem 1rem;"
+    style="padding: 0.75rem 0.5rem 1rem;"
     oncontextmenu={handleContextMenu}
   >
     <div bind:this={container} class="terminal-host h-full w-full" class:term-fade={scrolled}></div>
@@ -531,7 +531,7 @@
   {#if ready && kex}
     <span
       class="absolute z-10 grid h-8 w-8 place-items-center rounded-full border border-default bg-surface-raised shadow-soft {kex.tone === 'ok' ? 'text-status-ok' : 'text-status-warn'} {aiOpen ? 'right-4' : 'right-14'}"
-      style="top: max(var(--titlebar-h), 0.75rem);"
+      style="top: 0.75rem;"
       role="img"
       title={kex.title}
       aria-label={kex.label}
@@ -545,7 +545,7 @@
     <button
       type="button"
       class="ai-open absolute right-4 z-10 grid h-8 w-8 place-items-center rounded-full border border-default bg-surface-raised text-muted shadow-soft transition hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-      style="top: max(var(--titlebar-h), 0.75rem);"
+      style="top: 0.75rem;"
       title="AI helper (Ctrl+Shift+A)"
       aria-label="Open the AI helper"
       onclick={toggleAi}
@@ -555,7 +555,7 @@
   {/if}
 
   {#if !session.localProfileId && connectPhase !== 'open' && showConnecting}
-    <div class="absolute inset-0 z-20 grid place-items-center bg-surface p-6" style="padding-top: var(--titlebar-h);">
+    <div class="absolute inset-0 z-20 grid place-items-center bg-surface p-6">
       <div class="w-full max-w-md space-y-3 text-center">
         <p class="font-medium">
           {connectPhase === 'failed' ? `Could not connect to ${session.hostName}` : `Connecting to ${session.hostName}`}
