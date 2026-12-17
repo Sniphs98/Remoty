@@ -19,6 +19,7 @@
   import type { FileEntryDto } from '$lib/bindings';
   import { formatBytes, type Pane } from '$lib/stores/sftp';
   import { listWindow, WINDOW_ABOVE } from './listWindow';
+  import { DEFAULT_VIEW, formatMode, formatMtime, visibleEntries, type ListView, type SortKey } from './sftpListView';
 
   let {
     title,
@@ -34,6 +35,8 @@
     onEntryContextMenu,
     onEmptyContextMenu,
     onPathContextMenu,
+    onShownChange,
+    showOwner = false,
     dragDirs = false,
     toolbar,
     subheader,
@@ -44,7 +47,8 @@
     onNavigate: (entry: FileEntryDto) => void;
     onToggleMark: (path: string) => void;
     onSelectOnly: (path: string) => void;
-    onSelectRange: (path: string) => void;
+    /** `shown`: the paths in the order the pane shows them, for the range to run over. */
+    onSelectRange: (path: string, shown: string[]) => void;
     onClearMarks: () => void;
     onOpenFile: (entry: FileEntryDto) => void;
     onDragStart: (entry: FileEntryDto) => void;
@@ -54,8 +58,12 @@
     onEmptyContextMenu: (event: MouseEvent) => void;
     /** Right-click on the current-path line (copy / paste / set as default). */
     onPathContextMenu?: (event: MouseEvent) => void;
-    /** Folders can be dragged too — a move within one host, where a whole folder is as
-     *  cheap to move as a file. Transfers stay files-only. */
+    /** The filter or the hidden-files switch changed what is shown (these paths): marks
+     *  on entries no longer shown should go, so no action reaches what can't be seen. */
+    onShownChange?: (shown: string[]) => void;
+    /** An owner column — the server's listing has one, this computer's doesn't. */
+    showOwner?: boolean;
+    /** Folders can be dragged too: a download or a move takes them whole. */
     dragDirs?: boolean;
     toolbar?: Snippet;
     /** Under the path line. */
@@ -66,13 +74,41 @@
 
   let dragActive = $state(false);
 
+  // How the listing is shown: sorted by a column, filtered by name, dot files or not.
+  // Per pane and per tab; only whether dot files show is remembered for next time.
+  const HIDDEN_KEY = 'remoty-sftp-show-hidden';
+  let listView = $state<ListView>({ ...DEFAULT_VIEW, showHidden: localStorage.getItem(HIDDEN_KEY) !== 'false' });
+  const shown = $derived(visibleEntries(pane.entries, listView));
+
+  function sortBy(key: SortKey): void {
+    listView = listView.sort === key ? { ...listView, descending: !listView.descending } : { ...listView, sort: key, descending: false };
+  }
+
+  function setFilter(filter: string): void {
+    listView = { ...listView, filter };
+    onShownChange?.(visibleEntries(pane.entries, listView).map((e) => e.path));
+  }
+
+  function toggleHidden(): void {
+    listView = { ...listView, showHidden: !listView.showHidden };
+    localStorage.setItem(HIDDEN_KEY, String(listView.showHidden));
+    onShownChange?.(visibleEntries(pane.entries, listView).map((e) => e.path));
+  }
+
+  // Which columns fit: the name keeps the room it needs, the rest come in as the pane
+  // gets wider (two panes side by side leave each little).
+  let width = $state(0);
+  const showMtime = $derived(width >= 420);
+  const showMode = $derived(width >= 560);
+  const showOwnerCol = $derived(showOwner && width >= 680);
+
   function open(entry: FileEntryDto): void {
     if (entry.isDir) onNavigate(entry);
     else onOpenFile(entry);
   }
 
   function click(entry: FileEntryDto, event: MouseEvent): void {
-    if (event.shiftKey) onSelectRange(entry.path);
+    if (event.shiftKey) onSelectRange(entry.path, shown.map((e) => e.path));
     else if (event.ctrlKey || event.metaKey) onToggleMark(entry.path);
     else if (entry.isDir) onNavigate(entry);
     else onSelectOnly(entry.path);
@@ -95,13 +131,13 @@
   let viewport = $state(0);
   let listTop = $state(0);
   let rowStride = $state(34);
-  const windowed = $derived(pane.entries.length > WINDOW_ABOVE);
+  const windowed = $derived(shown.length > WINDOW_ABOVE);
   const range = $derived(
     windowed
-      ? listWindow(pane.entries.length, rowStride, scrollTop - listTop, viewport)
-      : { start: 0, end: pane.entries.length }
+      ? listWindow(shown.length, rowStride, scrollTop - listTop, viewport)
+      : { start: 0, end: shown.length }
   );
-  const rows = $derived(windowed ? pane.entries.slice(range.start, range.end) : pane.entries);
+  const rows = $derived(windowed ? shown.slice(range.start, range.end) : shown);
 
   $effect(() => {
     if (!windowed || !list) return;
@@ -119,7 +155,7 @@
     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus';
 </script>
 
-<section aria-label={title} class="flex min-h-0 min-w-0 flex-1 flex-col">
+<section aria-label={title} class="flex min-h-0 min-w-0 flex-1 flex-col" bind:clientWidth={width}>
   <header class="shrink-0 border-b border-default px-3 py-2.5">
     <div class="flex items-center justify-between gap-2">
       <h2
@@ -151,7 +187,60 @@
     </div>
     {/if}
     {@render subheader?.()}
+    <div class="mt-2 flex items-center gap-1.5">
+      <label class="flex min-w-0 flex-1 items-center gap-1.5 rounded-md bg-surface-inset px-2 py-1 text-faint focus-within:ring-2 focus-within:ring-focus">
+        <Icon name="search" size={12} />
+        <input
+          type="search"
+          value={listView.filter}
+          oninput={(event) => setFilter(event.currentTarget.value)}
+          onkeydown={(event) => {
+            if (event.key === 'Escape' && listView.filter) {
+              event.stopPropagation();
+              setFilter('');
+            }
+          }}
+          placeholder="Filter"
+          aria-label="Filter {title}"
+          class="min-w-0 flex-1 bg-transparent text-xs text-fg outline-none placeholder:text-faint"
+        />
+      </label>
+      <!-- ".*" rather than an eye: the toolbar's eye already shows/hides the local pane. -->
+      <button
+        type="button"
+        class="h-6 shrink-0 rounded-md px-1.5 font-mono text-xs transition hover:bg-surface-inset hover:text-fg
+          focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus
+          {listView.showHidden ? 'text-fg' : 'text-faint line-through'}"
+        title={listView.showHidden ? 'Hidden files are shown — click to hide them' : 'Hidden files are hidden — click to show them'}
+        aria-label="Show hidden files"
+        aria-pressed={listView.showHidden}
+        onclick={toggleHidden}
+      >
+        .*
+      </button>
+    </div>
   </header>
+
+  <!-- Column headers: a click sorts by the column, a second click turns the order. -->
+  <div class="flex shrink-0 items-center gap-2 border-b border-default py-1 pl-9 pr-3.5 text-[11px] text-faint">
+    {#snippet column(key: SortKey, label: string, cls: string)}
+      <button
+        type="button"
+        class="{cls} flex items-center gap-0.5 rounded transition hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus
+          {listView.sort === key ? 'text-fg' : ''}"
+        aria-label="Sort by {label}"
+        aria-pressed={listView.sort === key}
+        onclick={() => sortBy(key)}
+      >
+        {label}{#if listView.sort === key}<span aria-hidden="true">{listView.descending ? '↓' : '↑'}</span>{/if}
+      </button>
+    {/snippet}
+    {@render column('name', 'Name', 'min-w-0 flex-1 text-left')}
+    {@render column('size', 'Size', 'w-16 shrink-0 justify-end')}
+    {#if showMtime}{@render column('mtime', 'Modified', 'w-28 shrink-0 justify-end')}{/if}
+    {#if showMode}{@render column('mode', 'Permissions', 'w-20 shrink-0 justify-end')}{/if}
+    {#if showOwnerCol}{@render column('owner', 'Owner', 'w-20 shrink-0 justify-end')}{/if}
+  </div>
 
   <!-- The click/contextmenu handlers here are a deselect-empty-space convenience, not
        the only way to change selection (clicking a different entry already replaces
@@ -193,6 +282,8 @@
       <p class="px-2 py-6 text-center text-sm text-faint">Loading…</p>
     {:else if pane.entries.length === 0}
       <p class="px-2 py-6 text-center text-sm text-faint">Empty directory</p>
+    {:else if shown.length === 0}
+      <p class="px-2 py-6 text-center text-sm text-faint">Nothing matches</p>
     {:else}
       <!-- The row gap (space-y-0.5) is part of the measured stride, so the padding that
            stands in for unrendered rows is exact: n rows = n strides. -->
@@ -200,7 +291,7 @@
         bind:this={list}
         class="space-y-0.5"
         style={windowed
-          ? `padding-top: ${range.start * rowStride}px; padding-bottom: ${(pane.entries.length - range.end) * rowStride}px`
+          ? `padding-top: ${range.start * rowStride}px; padding-bottom: ${(shown.length - range.end) * rowStride}px`
           : undefined}
       >
         {#each rows as entry, i (range.start + i)}
@@ -264,8 +355,15 @@
               <span class="min-w-0 flex-1 truncate {entry.isDir ? 'font-medium text-fg' : ''}">
                 {entry.name}
               </span>
-              {#if !entry.isDir}
-                <span class="shrink-0 tabular-nums text-xs text-faint">{formatBytes(entry.size)}</span>
+              <span class="w-16 shrink-0 text-right tabular-nums text-xs text-faint">{entry.isDir ? '' : formatBytes(entry.size)}</span>
+              {#if showMtime}
+                <span class="w-28 shrink-0 text-right tabular-nums text-xs text-faint">{isParent ? '' : formatMtime(entry.mtime)}</span>
+              {/if}
+              {#if showMode}
+                <span class="w-20 shrink-0 text-right font-mono text-[11px] text-faint">{isParent ? '' : formatMode(entry.mode)}</span>
+              {/if}
+              {#if showOwnerCol}
+                <span class="w-20 shrink-0 truncate text-right text-xs text-faint" title={entry.owner}>{isParent ? '' : (entry.owner ?? '')}</span>
               {/if}
             </button>
           </li>

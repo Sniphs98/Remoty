@@ -207,6 +207,60 @@ export async function sftpDelete(sessionId: number, path: string, opId?: number)
   if (res.status === 'error') throw new Error(res.error.message);
 }
 
+/** Stop running transfers; each still ends with its `sftp-op-done` (`canceled`). */
+export async function sftpCancel(sessionId: number, opIds: number[]): Promise<void> {
+  const res = await commands.sftpCancel(sessionId, opIds);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
+/** Create an empty remote file (never over one); completion arrives as `sftp-op-done`. */
+export async function sftpCreateFile(sessionId: number, path: string, opId?: number): Promise<void> {
+  const res = await commands.sftpCreateFile(sessionId, path, opId);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
+/** Set a remote entry's permission bits; completion arrives as `sftp-op-done`. */
+export async function sftpChmod(sessionId: number, path: string, mode: number, opId?: number): Promise<void> {
+  const res = await commands.sftpChmod(sessionId, path, mode, opId);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
+/** Pack `names` in the remote folder `dir` into a new .tar.gz; `sftp-op-done` when done. */
+export async function sftpCompress(sessionId: number, dir: string, names: string[], archive: string, opId?: number): Promise<void> {
+  const res = await commands.sftpCompress(sessionId, dir, names, archive, opId);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
+/** Unpack a remote archive into the new folder `dest`; `sftp-op-done` when done. */
+export async function sftpExtract(sessionId: number, archive: string, dest: string, opId?: number): Promise<void> {
+  const res = await commands.sftpExtract(sessionId, archive, dest, opId);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
+/** Create a folder on this computer. */
+export async function localMkdir(path: string): Promise<void> {
+  const res = await commands.localMkdir(path);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
+/** Create an empty file on this computer (never over one). */
+export async function localCreateFile(path: string): Promise<void> {
+  const res = await commands.localCreateFile(path);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
+/** Rename a file or folder on this computer (never over one). */
+export async function localRename(from: string, to: string): Promise<void> {
+  const res = await commands.localRename(from, to);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
+/** Move a file or folder on this computer to the system's trash. */
+export async function localTrash(path: string): Promise<void> {
+  const res = await commands.localTrash(path);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
 /** Request a remote file preview; the bytes arrive as `file-preview`. */
 export async function sftpPreview(sessionId: number, path: string): Promise<void> {
   const res = await commands.sftpPreview(sessionId, path);

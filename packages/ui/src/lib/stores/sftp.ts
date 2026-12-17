@@ -8,7 +8,7 @@ import type { FileEntryDto, SudoOpDto, TransferProgressDto } from '$lib/bindings
 
 export type PaneSide = 'local' | 'remote';
 type SftpStatus = 'connecting' | 'connected' | 'failed';
-type OpKind = 'upload' | 'download' | 'mkdir' | 'rename' | 'copy' | 'delete';
+type OpKind = 'upload' | 'download' | 'mkdir' | 'mkfile' | 'rename' | 'copy' | 'delete' | 'chmod' | 'compress' | 'extract';
 
 /** One side's browsing state: current directory, its entries, and the marked set. */
 export interface Pane {
@@ -128,8 +128,11 @@ export function selectOnly(pane: Pane, path: string): Pane {
 /** A shift-click: select the contiguous run between the anchor and `path` (inclusive),
  *  in listing order — replacing, not extending, the prior selection, same as Explorer/
  *  Finder. Falls back to a plain select when there's no anchor yet (first click). */
-export function selectRange(pane: Pane, path: string): Pane {
-  const order = pane.entries.filter((e) => e.name !== '..').map((e) => e.path);
+export function selectRange(pane: Pane, path: string, shown?: string[]): Pane {
+  // `shown`: the paths in the order the pane shows them (sorted, filtered) — a range
+  // runs over what is on screen, not over the listing as it came.
+  const listed = new Set(pane.entries.filter((e) => e.name !== '..').map((e) => e.path));
+  const order = (shown ?? pane.entries.map((e) => e.path)).filter((p) => listed.has(p));
   const anchor = pane.anchor !== undefined && order.includes(pane.anchor) ? pane.anchor : path;
   const from = order.indexOf(anchor);
   const to = order.indexOf(path);
@@ -191,13 +194,15 @@ export function applyProgress(session: SftpSession, p: TransferProgressDto): Sft
 
 /** Fold an `sftp-op-done` in: drop the op it names from `pending` (and its transfer
  *  bar), record the pane it invalidated, and surface any error. A refusal for lack of
- *  rights (`denied`) that sudo can redo goes to `denied` for the dialog instead. */
+ *  rights (`denied`) that sudo can redo goes to `denied` for the dialog instead; a
+ *  transfer the user stopped (`canceled`) is no error at all. */
 export function applyOpDone(
   session: SftpSession,
   ok: boolean,
   error?: string,
   opId?: number,
-  denied = false
+  denied = false,
+  canceled = false
 ): SftpSession {
   const at = pendingIndex(session, opId);
   if (at === -1) return session;
@@ -221,7 +226,7 @@ export function applyOpDone(
     // A later op's success must NOT wipe an earlier op's failure in the same batch — that
     // silently masks e.g. a non-empty-folder delete beside a deleted sibling. The error
     // persists until the next batch clears it (`clearError`, called on enqueue).
-    error: ok ? session.error : (error ?? 'Operation failed'),
+    error: ok || canceled ? session.error : (error ?? 'Operation failed'),
     transfers: session.transfers.filter((t) => t.opId !== done.id)
   };
 }
@@ -265,11 +270,20 @@ function createSftp() {
     selectOnly(id: number, side: PaneSide, path: string): void {
       mut(id, (s) => ({ ...s, [side]: selectOnly(s[side], path) }));
     },
-    selectRange(id: number, side: PaneSide, path: string): void {
-      mut(id, (s) => ({ ...s, [side]: selectRange(s[side], path) }));
+    selectRange(id: number, side: PaneSide, path: string, shown?: string[]): void {
+      mut(id, (s) => ({ ...s, [side]: selectRange(s[side], path, shown) }));
     },
     clearMarks(id: number, side: PaneSide): void {
       mut(id, (s) => ({ ...s, [side]: clearMarks(s[side]) }));
+    },
+    /** Keep only the marks in `shown` — a filter hid the rest, and an action must never
+     *  reach entries the user can't see. */
+    keepMarks(id: number, side: PaneSide, shown: string[]): void {
+      mut(id, (s) => {
+        const keep = new Set(shown);
+        const marked = new Set([...s[side].marked].filter((p) => keep.has(p)));
+        return marked.size === s[side].marked.size ? s : { ...s, [side]: { ...s[side], marked } };
+      });
     },
     pushOp(id: number, op: PendingOp): void {
       mut(id, (s) => ({ ...s, pending: [...s.pending, op] }));
@@ -277,8 +291,8 @@ function createSftp() {
     progress(id: number, p: TransferProgressDto): void {
       mut(id, (s) => applyProgress(s, p));
     },
-    opDone(id: number, ok: boolean, error?: string, opId?: number, denied = false): void {
-      mut(id, (s) => applyOpDone(s, ok, error, opId, denied));
+    opDone(id: number, ok: boolean, error?: string, opId?: number, denied = false, canceled = false): void {
+      mut(id, (s) => applyOpDone(s, ok, error, opId, denied, canceled));
     },
     /** The "Permission denied" dialog for `opIds` closed: they leave `denied` (ops refused
      *  meanwhile stay, for the next dialog); any it didn't finish become the session's

@@ -44,8 +44,19 @@ async function boot(
       // A pending transfer holds until the test fires its op-done, so the progress bar
       // is observable mid-flight.
       const completions: Array<() => void> = [];
+      // `sftp_cancel` ends a still-pending transfer as canceled instead.
+      const cancelers: Record<number, () => void> = {};
+      function hold(sessionId: number, opId: number, complete: () => void): void {
+        completions.push(complete);
+        cancelers[opId] = () => {
+          const at = completions.indexOf(complete);
+          if (at === -1) return;
+          completions.splice(at, 1);
+          fire('sftp-op-done', { sessionId, opId, ok: false, error: 'Canceled', canceled: true });
+        };
+      }
 
-      type Entry = { name: string; path: string; size: number; isDir: boolean };
+      type Entry = { name: string; path: string; size: number; isDir: boolean; mode?: number };
       const local: Record<string, Entry[]> = {
         '/home/user': [
           { name: 'notes.txt', path: '/home/user/notes.txt', size: 24, isDir: false },
@@ -60,7 +71,10 @@ async function boot(
           { name: 'app.log', path: '/app.log', size: 12, isDir: false },
           { name: 'photo.png', path: '/photo.png', size: 2048, isDir: false }
         ],
-        '/var/www': [{ name: 'index.html', path: '/var/www/index.html', size: 10, isDir: false }]
+        '/var/www': [
+          { name: 'index.html', path: '/var/www/index.html', size: 10, isDir: false },
+          { name: '.htaccess', path: '/var/www/.htaccess', size: 3, isDir: false }
+        ]
       };
       const remoteContents: Record<string, string> = { '/config.yml': 'key: value\n' };
       // An opt-in huge directory, for the windowed-listing test.
@@ -128,7 +142,7 @@ async function boot(
               sftpCalls.push(`upload ${src}`);
               const tid = ++nextTransfer;
               setTimeout(() => fire('transfer-progress', { sessionId, transferId: tid, opId, done: 4, total: 8 }), 0);
-              completions.push(() => {
+              hold(sessionId, opId, () => {
                 addFile(remote, parentOf(dest), baseName(dest));
                 fire('sftp-op-done', { sessionId, opId, ok: true });
               });
@@ -139,7 +153,7 @@ async function boot(
               sftpCalls.push(`download ${src}`);
               const tid = ++nextTransfer;
               setTimeout(() => fire('transfer-progress', { sessionId, transferId: tid, opId, done: 2, total: 8 }), 0);
-              completions.push(() => {
+              hold(sessionId, opId, () => {
                 addFile(local, parentOf(dest), baseName(dest));
                 fire('sftp-op-done', { sessionId, opId, ok: true });
               });
@@ -150,11 +164,71 @@ async function boot(
               sftpCalls.push(`download-dir ${src}`);
               const tid = ++nextTransfer;
               setTimeout(() => fire('transfer-progress', { sessionId, transferId: tid, opId, done: 3, total: 18 }), 0);
-              completions.push(() => {
+              hold(sessionId, opId, () => {
                 const list = (local[parentOf(dest)] ||= []);
                 if (!list.some((e) => e.path === dest)) list.push({ name: baseName(dest), path: dest, size: 0, isDir: true });
                 fire('sftp-op-done', { sessionId, opId, ok: true });
               });
+              return Promise.resolve(null);
+            }
+            case 'sftp_cancel': {
+              const [, opIds] = args as [number, number[]];
+              sftpCalls.push(`cancel ${opIds.length}`);
+              for (const opId of opIds) setTimeout(() => cancelers[opId]?.(), 0);
+              return Promise.resolve(null);
+            }
+            case 'sftp_create_file': {
+              const [sessionId, path, opId] = args as [number, string, number];
+              sftpCalls.push(`mkfile ${path}`);
+              addFile(remote, parentOf(path), baseName(path));
+              setTimeout(() => fire('sftp-op-done', { sessionId, opId, ok: true }), 0);
+              return Promise.resolve(null);
+            }
+            case 'sftp_chmod': {
+              const [sessionId, path, mode, opId] = args as [number, string, number, number];
+              sftpCalls.push(`chmod ${path} ${mode.toString(8)}`);
+              const e = (remote[parentOf(path)] ?? []).find((x) => x.path === path);
+              if (e) e.mode = mode;
+              setTimeout(() => fire('sftp-op-done', { sessionId, opId, ok: true }), 0);
+              return Promise.resolve(null);
+            }
+            case 'sftp_compress': {
+              const [sessionId, dir, names, archive, opId] = args as [number, string, string[], string, number];
+              sftpCalls.push(`compress ${dir} ${names.join(',')} ${archive}`);
+              addFile(remote, parentOf(archive), baseName(archive));
+              setTimeout(() => fire('sftp-op-done', { sessionId, opId, ok: true }), 0);
+              return Promise.resolve(null);
+            }
+            case 'sftp_extract': {
+              const [sessionId, archive, dest, opId] = args as [number, string, string, number];
+              sftpCalls.push(`extract ${archive} ${dest}`);
+              (remote[parentOf(dest)] ||= []).push({ name: baseName(dest), path: dest, size: 0, isDir: true });
+              setTimeout(() => fire('sftp-op-done', { sessionId, opId, ok: true }), 0);
+              return Promise.resolve(null);
+            }
+            case 'local_mkdir': {
+              const [path] = args as [string];
+              sftpCalls.push(`local-mkdir ${path}`);
+              (local[parentOf(path)] ||= []).push({ name: baseName(path), path, size: 0, isDir: true });
+              return Promise.resolve(null);
+            }
+            case 'local_create_file': {
+              const [path] = args as [string];
+              sftpCalls.push(`local-mkfile ${path}`);
+              addFile(local, parentOf(path), baseName(path));
+              return Promise.resolve(null);
+            }
+            case 'local_rename': {
+              const [from, to] = args as [string, string];
+              sftpCalls.push(`local-rename ${from} ${to}`);
+              const e = (local[parentOf(from)] ?? []).find((x) => x.path === from);
+              if (e) Object.assign(e, { path: to, name: baseName(to) });
+              return Promise.resolve(null);
+            }
+            case 'local_trash': {
+              const [path] = args as [string];
+              sftpCalls.push(`local-trash ${path}`);
+              local[parentOf(path)] = (local[parentOf(path)] ?? []).filter((x) => x.path !== path);
               return Promise.resolve(null);
             }
             case 'sftp_delete': {
@@ -367,8 +441,157 @@ test('a whole folder downloads as one transfer, from the button or the right-cli
   await remotePane.getByRole('checkbox', { name: 'Mark config.yml' }).click();
   await remotePane.getByTitle('var', { exact: true }).click({ button: 'right' });
   await page.getByRole('menu').getByRole('menuitem', { name: 'Download', exact: true }).click();
-  await expect.poll(calls).toContain('download-dir /var');
+  // It is on this computer now, so the download asks before merging into it.
+  await expect(page.getByRole('dialog').getByText('“var” is already there')).toBeVisible();
+  await page.getByRole('button', { name: 'Overwrite' }).click();
   await expect.poll(async () => (await calls()).filter((c) => c === 'download-dir /var').length).toBe(2);
+});
+
+test.describe('more file actions', () => {
+  const calls = (page: Page) => page.evaluate(() => (window as unknown as { __sftpCalls: string[] }).__sftpCalls.slice());
+  const complete = (page: Page) => page.evaluate(() => (window as unknown as { __completeTransfer: () => void }).__completeTransfer());
+  async function open(page: Page, webOneDefaultPath?: string) {
+    await boot(page, { webOneDefaultPath });
+    await page.getByTitle('files on web-1').click();
+    const localPane = page.getByRole('region', { name: 'Local' });
+    const remotePane = page.getByRole('region', { name: 'web-1', exact: true });
+    await expect(remotePane.getByText(webOneDefaultPath ? 'index.html' : 'config.yml')).toBeVisible();
+    await expect(localPane.getByText('notes.txt')).toBeVisible();
+    return { localPane, remotePane, menu: page.getByRole('menu') };
+  }
+
+  test('a local folder uploads like a file', async ({ page }) => {
+    const { localPane } = await open(page);
+    await localPane.getByRole('checkbox', { name: 'Mark work' }).click();
+    await page.getByRole('button', { name: 'Upload', exact: true }).click();
+    await expect.poll(() => calls(page)).toEqual(['upload /home/user/work']);
+  });
+
+  test('Cancel stops the transfers, and that is no error', async ({ page }) => {
+    const { remotePane } = await open(page);
+    await remotePane.getByRole('checkbox', { name: 'Mark config.yml' }).click();
+    await remotePane.getByRole('checkbox', { name: 'Mark app.log' }).click();
+    await page.getByRole('button', { name: 'Download', exact: true }).click();
+    const progress = page.getByLabel('transfer progress');
+    await expect(progress).toBeVisible();
+    await progress.getByRole('button', { name: 'Cancel' }).click();
+    await expect(progress).toHaveCount(0);
+    await expect.poll(() => calls(page)).toContain('cancel 2');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+
+  test('a transfer onto something already there asks: cancel, skip, or overwrite', async ({ page }) => {
+    const { localPane, remotePane } = await open(page);
+    await remotePane.getByTitle('config.yml').click();
+    await page.getByRole('button', { name: 'Download', exact: true }).click();
+    await complete(page);
+    await expect(localPane.getByText('config.yml')).toBeVisible();
+
+    await remotePane.getByTitle('config.yml').click();
+    await remotePane.getByTitle('app.log').click({ modifiers: ['Control'] });
+    await page.getByRole('button', { name: 'Download', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText('“config.yml” is already there')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Skip existing' }).click();
+    await expect.poll(() => calls(page)).toEqual(['download /config.yml', 'download /app.log']);
+
+    await complete(page);
+    await remotePane.getByTitle('config.yml').click();
+    await page.getByRole('button', { name: 'Download', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('button', { name: 'Download', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Overwrite' }).click();
+    await expect.poll(() => calls(page)).toEqual(['download /config.yml', 'download /app.log', 'download /config.yml']);
+  });
+
+  test('the list filters by name, hides dot files, and sorts by a column', async ({ page }) => {
+    const { remotePane } = await open(page);
+    await remotePane.getByRole('searchbox', { name: 'Filter web-1' }).fill('LOG');
+    await expect(remotePane.getByText('app.log')).toBeVisible();
+    await expect(remotePane.getByText('config.yml')).toHaveCount(0);
+    await remotePane.getByRole('searchbox', { name: 'Filter web-1' }).fill('');
+
+    const rows = remotePane.getByRole('checkbox');
+    await remotePane.getByRole('button', { name: 'Sort by Size' }).click();
+    await expect(rows.first()).toHaveAccessibleName('Mark var');
+    await expect(rows.nth(1)).toHaveAccessibleName('Mark app.log');
+    await remotePane.getByRole('button', { name: 'Sort by Size' }).click();
+    await expect(rows.nth(1)).toHaveAccessibleName('Mark photo.png');
+
+  });
+
+  test('dot files can be hidden', async ({ page }) => {
+    const { remotePane } = await open(page, '/var/www');
+    await expect(remotePane.getByText('.htaccess')).toBeVisible();
+    await remotePane.getByRole('button', { name: 'Show hidden files' }).click();
+    await expect(remotePane.getByText('.htaccess')).toHaveCount(0);
+    await expect(remotePane.getByText('index.html')).toBeVisible();
+  });
+
+  test('permissions are set from the dialog, ticked or typed', async ({ page }) => {
+    const { remotePane, menu } = await open(page);
+    await remotePane.getByTitle('app.log').click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'Permissions…' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('textbox', { name: 'Octal mode' }).fill('750');
+    await expect(dialog.getByRole('checkbox', { name: 'Group write' })).not.toBeChecked();
+    await expect(dialog.getByRole('checkbox', { name: 'Owner execute' })).toBeChecked();
+    await dialog.getByRole('checkbox', { name: 'Others read' }).check();
+    await expect(dialog.getByRole('textbox', { name: 'Octal mode' })).toHaveValue('754');
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect.poll(() => calls(page)).toEqual(['chmod /app.log 754']);
+  });
+
+  test('new files and folders, rename and trash on this computer; a new file on the server', async ({ page }) => {
+    const { localPane, remotePane, menu } = await open(page);
+    await localPane.getByRole('button', { name: 'New local folder' }).click();
+    await page.getByRole('textbox', { name: 'Folder name' }).fill('docs');
+    await page.getByRole('button', { name: 'Create' }).click();
+    await expect(localPane.getByText('docs')).toBeVisible();
+
+    await localPane.getByTitle('notes.txt').click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'Rename' }).click();
+    await page.getByRole('textbox', { name: 'New name' }).fill('todo.txt');
+    await page.getByRole('dialog').getByRole('button', { name: 'Rename', exact: true }).click();
+    await expect(localPane.getByText('todo.txt')).toBeVisible();
+
+    await localPane.getByTitle('todo.txt').click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'Move to the trash' }).click();
+    await expect(localPane.getByText('todo.txt')).toHaveCount(0);
+
+    await remotePane.getByTitle('config.yml').click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'New file' }).click();
+    await page.getByRole('textbox', { name: 'File name' }).fill('README');
+    await page.getByRole('button', { name: 'Create' }).click();
+    await expect(remotePane.getByText('README')).toBeVisible();
+
+    expect(await calls(page)).toEqual([
+      'local-mkdir /home/user/docs',
+      'local-rename /home/user/notes.txt /home/user/todo.txt',
+      'local-trash /home/user/todo.txt',
+      'mkfile /README'
+    ]);
+  });
+
+  test('compress on the server, then extract next to it without overwriting', async ({ page }) => {
+    const { remotePane, menu } = await open(page);
+    await remotePane.getByTitle('var', { exact: true }).click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'Compress…' }).click();
+    await expect(page.getByRole('textbox', { name: 'Archive name' })).toHaveValue('var.tar.gz');
+    await page.getByRole('button', { name: 'Compress', exact: true }).click();
+    await expect(remotePane.getByText('var.tar.gz')).toBeVisible();
+
+    await remotePane.getByTitle('var.tar.gz').click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'Extract here' }).click();
+    await expect.poll(() => calls(page)).toEqual(['compress / var /var.tar.gz', 'extract /var.tar.gz /var 2']);
+  });
+
+  test('deleting a folder says its contents go too', async ({ page }) => {
+    const { remotePane } = await open(page);
+    await remotePane.getByRole('checkbox', { name: 'Mark var' }).click();
+    await page.getByRole('button', { name: 'Delete marked entries' }).click();
+    await expect(page.getByRole('dialog')).toContainText('folders with everything in them');
+  });
 });
 
 test('an inactive tab’s modal never overlays another entity (§2 exactly-one-active)', async ({
@@ -384,7 +607,7 @@ test('an inactive tab’s modal never overlays another entity (§2 exactly-one-a
 
   // Open db-1's New-folder modal. The modal scrim traps the sidebar, so the ⌘K
   // navigator is the reachable way to switch entity while a modal is open.
-  await page.getByRole('button', { name: 'Folder' }).click();
+  await page.getByRole('button', { name: 'Folder', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'New folder' })).toBeVisible();
   await page.keyboard.press('Control+k');
   const palette = page.getByRole('dialog', { name: 'Command palette' });
@@ -418,30 +641,32 @@ test('click selects a single entry; shift-click ranges; ctrl-click toggles withi
   const mark = (name: string) => remotePane.getByRole('checkbox', { name: `Mark ${name}` });
 
   // A plain click selects just that entry.
-  await remotePane.getByTitle('config.yml').click();
-  await expect(mark('config.yml')).toHaveAttribute('aria-checked', 'true');
-  await expect(mark('var')).toHaveAttribute('aria-checked', 'false');
-  await expect(mark('app.log')).toHaveAttribute('aria-checked', 'false');
-
-  // Shift-clicking the last entry selects the whole run in between too, not just the
-  // two ends — config.yml, var, app.log are contiguous in the listing.
-  await remotePane.getByTitle('app.log').click({ modifiers: ['Shift'] });
-  await expect(mark('config.yml')).toHaveAttribute('aria-checked', 'true');
-  await expect(mark('var')).toHaveAttribute('aria-checked', 'true');
+  await remotePane.getByTitle('app.log').click();
   await expect(mark('app.log')).toHaveAttribute('aria-checked', 'true');
+  await expect(mark('config.yml')).toHaveAttribute('aria-checked', 'false');
+  await expect(mark('photo.png')).toHaveAttribute('aria-checked', 'false');
+
+  // Shift-clicking another entry selects the whole run in between too, not just the two
+  // ends — in the order shown (folders first, then app.log, config.yml, photo.png), so
+  // the folder above the run stays out of it.
+  await remotePane.getByTitle('photo.png').click({ modifiers: ['Shift'] });
+  await expect(mark('app.log')).toHaveAttribute('aria-checked', 'true');
+  await expect(mark('config.yml')).toHaveAttribute('aria-checked', 'true');
+  await expect(mark('photo.png')).toHaveAttribute('aria-checked', 'true');
+  await expect(mark('var')).toHaveAttribute('aria-checked', 'false');
 
   // Ctrl-click removes just that one entry from the selection, leaving the rest marked.
-  await remotePane.getByTitle('var').click({ modifiers: ['Control'] });
-  await expect(mark('config.yml')).toHaveAttribute('aria-checked', 'true');
-  await expect(mark('var')).toHaveAttribute('aria-checked', 'false');
+  await remotePane.getByTitle('config.yml').click({ modifiers: ['Control'] });
   await expect(mark('app.log')).toHaveAttribute('aria-checked', 'true');
+  await expect(mark('config.yml')).toHaveAttribute('aria-checked', 'false');
+  await expect(mark('photo.png')).toHaveAttribute('aria-checked', 'true');
 
   // A later plain click elsewhere replaces the whole selection again. A directory would
   // navigate on a plain click instead (tested separately), so this uses a file.
   await remotePane.getByTitle('config.yml').click();
   await expect(mark('config.yml')).toHaveAttribute('aria-checked', 'true');
-  await expect(mark('var')).toHaveAttribute('aria-checked', 'false');
   await expect(mark('app.log')).toHaveAttribute('aria-checked', 'false');
+  await expect(mark('photo.png')).toHaveAttribute('aria-checked', 'false');
 });
 
 test('a single click navigates into a folder; on a file it only selects', async ({ page }) => {

@@ -1,8 +1,9 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SftpManager } from './sftp.js';
+import { isCanceled } from './sftpTransfer.js';
 import { testTargetHost } from '../../testSupport/sshTestTarget.js';
 
 // Runs against the disposable local SSH test container (`docker compose up -d --build`
@@ -132,6 +133,113 @@ describe('SftpManager against the test target', () => {
       await m.delete(`${dir}/sub/empty`).catch(() => {});
       await m.delete(`${dir}/sub`).catch(() => {});
       await m.delete(`${dir}/a.txt`).catch(() => {});
+      await m.delete(dir).catch(() => {});
+      await rm(local, { recursive: true, force: true });
+    }
+  });
+
+  it('uploads a whole folder, nested folders and all, into an existing one too', async () => {
+    manager = await SftpManager.connect(testTargetHost());
+    const m = manager;
+    const local = await mkdtemp(join(tmpdir(), 'remoty-up-'));
+    const dir = `/home/remoty/it-up-${Date.now()}`;
+    try {
+      await mkdir(join(local, 'src', 'sub', 'empty'), { recursive: true });
+      await writeFile(join(local, 'src', 'a.txt'), 'alpha');
+      await writeFile(join(local, 'src', 'sub', 'b.txt'), 'bravo!');
+      expect(await SftpManager.isLocalDir(join(local, 'src'))).toBe(true);
+
+      const reports: Array<[number, number]> = [];
+      await m.uploadDir(join(local, 'src'), dir, (done, total) => reports.push([done, total]));
+      expect(await m.readFile(`${dir}/a.txt`)).toBe('alpha');
+      expect(await m.readFile(`${dir}/sub/b.txt`)).toBe('bravo!');
+      expect((await m.listDir(`${dir}/sub/empty`)).map((e) => e.name)).toEqual(['..']);
+      expect(reports.at(-1)).toEqual([11, 11]);
+
+      // Again, into the folder that is now there: merged, overwritten in place.
+      await writeFile(join(local, 'src', 'a.txt'), 'alpha 2');
+      await m.uploadDir(join(local, 'src'), dir, () => {});
+      expect(await m.readFile(`${dir}/a.txt`)).toBe('alpha 2');
+    } finally {
+      await m.delete(dir).catch(() => {});
+      await rm(local, { recursive: true, force: true });
+    }
+  });
+
+  it('deletes a folder with everything in it', async () => {
+    manager = await SftpManager.connect(testTargetHost());
+    const m = manager;
+    const dir = `/home/remoty/it-del-${Date.now()}`;
+    await m.mkdir(dir);
+    await m.mkdir(`${dir}/a`);
+    await m.mkdir(`${dir}/a/b`);
+    await m.writeFile(`${dir}/a/b/c.txt`, 'c');
+    await m.writeFile(`${dir}/top.txt`, 't');
+    await m.delete(dir);
+    expect((await m.listDir('/home/remoty')).map((e) => e.name)).not.toContain(dir.split('/').pop());
+    await expect(m.delete('/')).rejects.toThrow(/refusing/);
+  });
+
+  it('creates an empty file (never over one), sets modes, and lists mode, time and owner', async () => {
+    manager = await SftpManager.connect(testTargetHost());
+    const m = manager;
+    const dir = `/home/remoty/it-new-${Date.now()}`;
+    await m.mkdir(dir);
+    try {
+      await m.createFile(`${dir}/new.txt`);
+      await expect(m.createFile(`${dir}/new.txt`)).rejects.toThrow();
+      await m.chmod(`${dir}/new.txt`, 0o640);
+      const entry = (await m.listDir(dir)).find((e) => e.name === 'new.txt');
+      expect(entry).toMatchObject({ size: 0, isDir: false, mode: 0o640, owner: 'remoty' });
+      expect(Math.abs((entry?.mtime ?? 0) - Date.now())).toBeLessThan(5 * 60_000);
+    } finally {
+      await m.delete(dir).catch(() => {});
+    }
+  });
+
+  it('packs into a tar.gz and unpacks it into a new folder', async () => {
+    manager = await SftpManager.connect(testTargetHost());
+    const m = manager;
+    const dir = `/home/remoty/it-tar-${Date.now()}`;
+    await m.mkdir(dir);
+    try {
+      await m.mkdir(`${dir}/site`);
+      await m.writeFile(`${dir}/site/index.html`, '<h1>hi</h1>');
+      await m.writeFile(`${dir}/-odd name.txt`, 'odd');
+      await m.compress(dir, ['site', '-odd name.txt'], `${dir}/bundle.tar.gz`);
+      await expect(m.compress(dir, ['site'], `${dir}/bundle.tar.gz`)).rejects.toThrow(/already exists/);
+      await m.extract(`${dir}/bundle.tar.gz`, `${dir}/bundle`);
+      expect(await m.readFile(`${dir}/bundle/site/index.html`)).toBe('<h1>hi</h1>');
+      expect(await m.readFile(`${dir}/bundle/-odd name.txt`)).toBe('odd');
+      await expect(m.extract(`${dir}/bundle.tar.gz`, `${dir}/bundle`)).rejects.toThrow(/already exists/);
+    } finally {
+      await m.delete(dir).catch(() => {});
+    }
+  });
+
+  it('stops a download part way when canceled and removes the partial file', async () => {
+    manager = await SftpManager.connect(testTargetHost());
+    const m = manager;
+    const local = await mkdtemp(join(tmpdir(), 'remoty-cancel-'));
+    const dir = `/home/remoty/it-cancel-${Date.now()}`;
+    await m.mkdir(dir);
+    try {
+      await writeFile(join(local, 'big.bin'), Buffer.alloc(32 * 1024 * 1024, 7));
+      await m.upload(join(local, 'big.bin'), `${dir}/big.bin`, () => {});
+      const controller = new AbortController();
+      let seen = 0;
+      const run = m.download(`${dir}/big.bin`, join(local, 'back.bin'), (done) => {
+        seen = done;
+        if (done > 0) controller.abort();
+      }, controller.signal);
+      const err = await run.then(() => undefined, (e: unknown) => e);
+      expect(isCanceled(err)).toBe(true);
+      expect(seen).toBeLessThan(32 * 1024 * 1024);
+      await expect(stat(join(local, 'back.bin'))).rejects.toThrow();
+
+      // The session is still usable afterwards.
+      expect((await m.listDir(dir)).map((e) => e.name)).toContain('big.bin');
+    } finally {
       await m.delete(dir).catch(() => {});
       await rm(local, { recursive: true, force: true });
     }

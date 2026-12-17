@@ -21,10 +21,13 @@ describe('pastePlan', () => {
     expect(pastePlan(clip('copy', true, [file, dir]), false)).toEqual({ kind: 'download' });
   });
 
-  it("doesn't move off the server, nor upload folders, nor paste from this computer to itself", () => {
+  it('uploads folders from this computer too', () => {
+    expect(pastePlan(clip('copy', false, [{ ...dir, path: '/home/me/logs' }]), true)).toEqual({ kind: 'upload' });
+  });
+
+  it("doesn't move off the server, nor paste from this computer to itself", () => {
     expect(pastePlan(clip('cut', true), false).kind).toBe('none');
     expect(pastePlan(clip('cut', true, [dir]), false).kind).toBe('none');
-    expect(pastePlan(clip('copy', false, [{ ...dir, path: '/home/me/logs' }]), true).kind).toBe('none');
     expect(pastePlan(clip('copy', false), false).kind).toBe('none');
     expect(pastePlan(null, true).kind).toBe('none');
   });
