@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { folderNameProblem, folderNames, groupByFolder, groupCards } from './dashboardSections';
+import { folderNameProblem, folderNames, groupByFolder, groupCards, moveFolder, orderFolders, renameIn } from './dashboardSections';
 
 const card = (name: string, folder?: string) => ({ host: { name, folder } });
 
@@ -60,5 +60,33 @@ describe('folderNameProblem', () => {
     expect(folderNameProblem('  ', ['Homelab'])).toBe('Give the folder a name');
     expect(folderNameProblem('homelab', ['Homelab'])).toBe('There is a folder called "homelab" already');
     expect(folderNameProblem(' Kunde B ', ['Homelab'])).toBeNull();
+  });
+});
+
+describe('folder settings', () => {
+  it('puts folders in the order the user chose, new ones after it alphabetically', () => {
+    const sections = groupCards([card('a', 'B'), card('b', 'A'), card('c', 'C'), card('d')], [], { order: ['C', 'A'], sort: {} });
+    expect(sections.map((s) => s.title)).toEqual(['C', 'A', 'B', 'Other hosts']);
+    expect(orderFolders(['A', 'B', 'C'], ['Gone', 'B'])).toEqual(['B', 'A', 'C']);
+  });
+
+  it('sorts a folder\'s cards by name when asked, and only that folder', () => {
+    const cards = [card('web-10', 'X'), card('db', 'X'), card('web-2', 'X'), card('z', 'Y'), card('a', 'Y')];
+    const sections = groupCards(cards, [], { order: [], sort: { X: 'name' } });
+    expect(sections.map((s) => s.cards.map((c) => c.host.name))).toEqual([
+      ['db', 'web-2', 'web-10'],
+      ['z', 'a']
+    ]);
+  });
+
+  it('moves and renames in a list', () => {
+    expect(moveFolder(['A', 'B', 'C'], 'C', 0)).toEqual(['C', 'A', 'B']);
+    expect(moveFolder(['A', 'B', 'C'], 'A', 9)).toEqual(['B', 'C', 'A']);
+    expect(renameIn(['A', 'B'], 'B', 'Bee')).toEqual(['A', 'Bee']);
+  });
+
+  it('lets a renamed folder keep its name or change its case', () => {
+    expect(folderNameProblem('homelab', ['Homelab', 'Kunden'], 'Homelab')).toBeNull();
+    expect(folderNameProblem('kunden', ['Homelab', 'Kunden'], 'Homelab')).toBe('There is a folder called "kunden" already');
   });
 });

@@ -309,6 +309,37 @@ test("a folder's actions show on hover; its + adds a host straight into the fold
   await expect(section('Homelab')).toContainText('2');
 });
 
+test("a folder's gear renames it, moves it among the folders, and sorts its hosts", async ({ page }) => {
+  await boot(page, [
+    { ...HOSTS[0], folder: 'Homelab' },
+    { ...HOSTS[0], name: 'app', folder: 'Homelab' },
+    { ...HOSTS[1], folder: 'Kunden' }
+  ]);
+  const titles = () => page.getByRole('button', { name: /^\S+ \d+$/ }).allInnerTexts();
+  const section = (title: string) => page.getByRole('button', { name: new RegExp(`^${title} \\d+$`) });
+  await expect(section('Kunden')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Settings for folder Homelab' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Folder settings' });
+  // A name another folder has is refused.
+  await dialog.getByLabel('Name', { exact: true }).fill('kunden');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog.getByText('There is a folder called "kunden" already')).toBeVisible();
+
+  await dialog.getByLabel('Name', { exact: true }).fill('Lab');
+  await dialog.getByLabel('Position').selectOption({ label: 'After Kunden' });
+  await dialog.getByLabel('Sort hosts').selectOption({ label: 'By name (A–Z)' });
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  // Renamed with both hosts in it, below Kunden, and listed A–Z.
+  await expect(section('Lab')).toContainText('2');
+  await expect(section('Homelab')).toHaveCount(0);
+  expect((await titles()).map((t) => t.split('\n')[0])).toEqual(['Kunden', 'Lab']);
+  const lab = page.locator('div.group\\/section', { has: section('Lab') });
+  await expect(lab.locator('[draggable="true"]')).toHaveText([/app/, /web-1/]);
+});
+
 test('hosts export to a file — one, a folder, or all — and an import asks about taken names', async ({ page }) => {
   await boot(page);
   const calls = () => page.evaluate(() => (window as unknown as { __bundleCalls: unknown[][] }).__bundleCalls);
