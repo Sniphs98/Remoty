@@ -20,9 +20,11 @@
   import { formatBytes, type Pane } from '$lib/stores/sftp';
   import { listWindow, WINDOW_ABOVE } from './listWindow';
   import { DEFAULT_VIEW, formatMode, formatMtime, visibleEntries, type ListView, type SortKey } from './sftpListView';
+  import { dragSource, dropZone, type DragSide, type DragSource, type DropHover, type DropPlan, type Dropped } from './sftpDrag';
 
   let {
     title,
+    side,
     pane,
     onNavigate,
     onToggleMark,
@@ -30,19 +32,20 @@
     onSelectRange,
     onClearMarks,
     onOpenFile,
-    onDragStart,
-    onDrop,
+    dropPlan,
+    onDropped,
     onEntryContextMenu,
     onEmptyContextMenu,
     onPathContextMenu,
     onShownChange,
     showOwner = false,
-    dragDirs = false,
     toolbar,
     subheader,
     pathBar
   }: {
     title: string;
+    /** Which pane this is, for what its drags say they come from. */
+    side: DragSide;
     pane: Pane;
     onNavigate: (entry: FileEntryDto) => void;
     onToggleMark: (path: string) => void;
@@ -51,9 +54,10 @@
     onSelectRange: (path: string, shown: string[]) => void;
     onClearMarks: () => void;
     onOpenFile: (entry: FileEntryDto) => void;
-    onDragStart: (entry: FileEntryDto) => void;
-    /** The drop event is passed on for its modifier keys (a copy instead of a move). */
-    onDrop: (event: DragEvent) => void;
+    /** What a drop of `source` into `dir` (this pane's folder, or a folder in it) would
+     *  do, or null when it can't be done there. `copy`: Ctrl/Option is held. */
+    dropPlan: (source: DragSource, dir: string, copy: boolean) => DropPlan | null;
+    onDropped: (dropped: Dropped, dir: string, copy: boolean) => void;
     onEntryContextMenu: (entry: FileEntryDto, event: MouseEvent) => void;
     onEmptyContextMenu: (event: MouseEvent) => void;
     /** Right-click on the current-path line (copy / paste / set as default). */
@@ -63,8 +67,6 @@
     onShownChange?: (shown: string[]) => void;
     /** An owner column — the server's listing has one, this computer's doesn't. */
     showOwner?: boolean;
-    /** Folders can be dragged too: a download or a move takes them whole. */
-    dragDirs?: boolean;
     toolbar?: Snippet;
     /** Under the path line. */
     subheader?: Snippet;
@@ -72,7 +74,18 @@
     pathBar?: Snippet;
   } = $props();
 
-  let dragActive = $state(false);
+  // Where a drag over this list would land (the list's folder, or a folder row in it),
+  // and the entries this pane is dragging away, shown faded.
+  let dropHover = $state<DropHover | null>(null);
+  let dragging = $state<Set<string> | null>(null);
+  const dropIcons = { upload: 'upload', download: 'download', move: 'folder', copy: 'copy' } as const;
+
+  /** A row drags the whole selection when it's part of it, else itself alone. */
+  function dragList(entry: FileEntryDto): FileEntryDto[] | null {
+    if (entry.name === '..') return null;
+    if (!pane.marked.has(entry.path)) return [entry];
+    return shown.filter((e) => e.name !== '..' && pane.marked.has(e.path));
+  }
 
   // How the listing is shown: sorted by a column, filtered by name, dot files or not.
   // Per pane and per tab; only whether dot files show is remembered for next time.
@@ -251,21 +264,18 @@
   <div
     role="region"
     aria-label="{title} file list"
-    class="relative min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5 {dragActive ? 'bg-accent/10' : ''}"
+    class="relative flex min-h-0 flex-1 flex-col overflow-y-auto px-1.5 py-1.5 transition-colors
+      {dropHover && !dropHover.row ? 'bg-accent/10 ring-2 ring-inset ring-accent' : ''}"
+    data-testid="drop-zone"
+    data-drop-target={dropHover ? (dropHover.row ? 'row' : 'pane') : undefined}
     bind:clientHeight={viewport}
     onscroll={(event) => (scrollTop = event.currentTarget.scrollTop)}
-    ondragover={(event) => {
-      event.preventDefault();
-      dragActive = true;
-    }}
-    ondragleave={(event) => {
-      if (event.currentTarget === event.target) dragActive = false;
-    }}
-    ondrop={(event) => {
-      event.preventDefault();
-      dragActive = false;
-      onDrop(event);
-    }}
+    {@attach dropZone({
+      dir: () => pane.path,
+      plan: (source, dir, copy) => dropPlan(source, dir, copy),
+      drop: (dropped, dir, copy) => onDropped(dropped, dir, copy),
+      hover: (hover) => (dropHover = hover)
+    })}
     onclick={(event) => {
       if (event.currentTarget === event.target) onClearMarks();
     }}
@@ -297,8 +307,10 @@
         {#each rows as entry, i (range.start + i)}
           {@const isParent = entry.name === '..'}
           {@const marked = pane.marked.has(entry.path)}
+          {@const dropHere = dropHover?.row === true && dropHover.dir === entry.path}
           <li
-            class="flex items-center gap-1.5"
+            class="flex items-center gap-1.5 {dragging?.has(entry.path) ? 'opacity-50' : ''}"
+            data-drop-dir={entry.isDir ? entry.path : undefined}
             oncontextmenu={(event) => {
               if (isParent) return;
               event.preventDefault();
@@ -328,12 +340,14 @@
             {/if}
             <button
               type="button"
-              class="{rowBase} {marked ? 'bg-accent/15 text-fg' : 'text-muted hover:bg-surface-inset hover:text-fg'}"
+              class="{rowBase} {dropHere
+                ? 'bg-accent/25 text-fg ring-2 ring-inset ring-accent'
+                : marked
+                  ? 'bg-accent/15 text-fg'
+                  : 'text-muted hover:bg-surface-inset hover:text-fg'}"
               title={entry.name}
-              draggable={!isParent && (dragDirs || !entry.isDir)}
-              ondragstart={() => {
-                if (!isParent && (dragDirs || !entry.isDir)) onDragStart(entry);
-              }}
+              draggable={!isParent}
+              {@attach dragSource(side, () => dragList(entry), (list) => (dragging = list ? new Set(list.map((e) => e.path)) : null))}
               onclick={(event) => (isParent ? onNavigate(entry) : click(entry, event))}
               ondblclick={() => open(entry)}
               onkeydown={(event) => keydown(entry, event)}
@@ -369,6 +383,19 @@
           </li>
         {/each}
       </ul>
+    {/if}
+    {#if dropHover}
+      <!-- What letting go does, pinned to the bottom of the list while it scrolls. Not a
+           drop target itself, so the row under it still is. -->
+      <div class="pointer-events-none sticky bottom-0 mt-auto flex justify-center pt-2">
+        <span
+          class="flex max-w-full items-center gap-1.5 truncate rounded-full bg-accent px-3 py-1 text-xs font-medium text-accent-fg shadow-lg"
+          data-testid="drop-label"
+        >
+          <Icon name={dropIcons[dropHover.action]} size={12} />
+          <span class="truncate">{dropHover.label}</span>
+        </span>
+      </div>
     {/if}
   </div>
 </section>

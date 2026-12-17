@@ -35,6 +35,7 @@
   import {
     sftpOpen,
     sftpList,
+    sftpListEntries,
     sftpClose,
     sftpUpload,
     sftpDownload,
@@ -76,6 +77,7 @@
     modeToOctal,
     parseOctalMode
   } from './sftpListView';
+  import { folderName, guardWindowDrops, itemsLabel, type DragSource, type DropPlan, type Dropped } from './sftpDrag';
   import { commandInFolder, fillFilePlaceholder, sftpMenuGroups, type SnippetTarget } from './snippetPlaceholders';
 
   let { session, active }: { session: Session; active: boolean } = $props();
@@ -84,8 +86,6 @@
   let openError = $state<string | undefined>(undefined);
   let destroyed = false;
   let mirrored: string | undefined;
-  let dragged: { side: PaneSide; entry: FileEntryDto } | undefined;
-  let stopExternalDrop: (() => void) | undefined;
 
   // Queued mutations not yet sent. The pump effect starts whichever `readyOps` allows —
   // side by side within a batch, batches in order, never two on one path (see
@@ -398,34 +398,6 @@
     void sftpList(id, path).catch((err) => sftp.paneError(id, 'remote', errMsg(err)));
   }
 
-  /** Wires the OS's native drag/drop of external files onto the window (replaces
-   *  Tauri's webview drag/drop event). `getPathForFile` resolves each dropped
-   *  `File` to an absolute path via the preload bridge. */
-  function attachExternalDrop(onDrop: (paths: string[]) => void): () => void {
-    const preventDefault = (e: DragEvent): void => e.preventDefault();
-    const handleDrop = (e: DragEvent): void => {
-      e.preventDefault();
-      const bridge = window.remoty;
-      if (!bridge || !e.dataTransfer) return;
-      const paths = Array.from(e.dataTransfer.files)
-        .map((f) => {
-          try {
-            return bridge.getPathForFile(f);
-          } catch {
-            return '';
-          }
-        })
-        .filter((p) => p !== '');
-      if (paths.length > 0) onDrop(paths);
-    };
-    window.addEventListener('dragover', preventDefault);
-    window.addEventListener('drop', handleDrop);
-    return () => {
-      window.removeEventListener('dragover', preventDefault);
-      window.removeEventListener('drop', handleDrop);
-    };
-  }
-
   onMount(() => {
     void refreshSnippets();
     void (async () => {
@@ -450,13 +422,6 @@
       }
       backendId = id;
       sftp.open(id, session.hostName);
-      stopExternalDrop = attachExternalDrop((paths) => {
-        if (active && paths.length > 0) uploadExternal(paths);
-      });
-      if (destroyed) {
-        stopExternalDrop();
-        stopExternalDrop = undefined;
-      }
       void openLocal(home);
       // The host's configured default path, if any (tech-gui.md §4.1) — otherwise the
       // server root, as before.
@@ -482,7 +447,6 @@
       void sftpClose(backendId).catch(() => {});
       sftp.remove(backendId);
     }
-    stopExternalDrop?.();
     closeLeftSession();
   });
 
@@ -777,14 +741,31 @@
     return !leftHost && view.local.path === dir ? view.local.entries : undefined;
   }
 
+  /** The listing of `dir` on the side a transfer writes to, read for the check when no
+   *  pane shows it (a drop onto a folder row). Unreadable: nothing to compare against. */
+  async function fetchListing(kind: 'upload' | 'download', dir: string): Promise<FileEntryDto[]> {
+    const id = backendId;
+    try {
+      if (kind === 'download') return await listLocalDir(dir);
+      return id == null ? [] : await sftpListEntries(id, dir);
+    } catch {
+      return [];
+    }
+  }
+
   /** Uploads or downloads `entries` into `destDir` — asking first when that would
    *  replace something already there (a folder already there is merged into). */
   function transferChecked(kind: 'upload' | 'download', entries: FileEntryDto[], destDir: string): void {
     const list = entries.filter((e) => e.name !== '..');
     if (list.length === 0) return;
-    const existing = existingNames(list.map((e) => e.name), listingOf(kind, destDir) ?? []);
-    if (existing.length > 0) overwriteAsk = { kind, entries: list, destDir, existing };
-    else runTransfer(kind, list, destDir);
+    const check = (listing: FileEntryDto[]): void => {
+      const existing = existingNames(list.map((e) => e.name), listing);
+      if (existing.length > 0) overwriteAsk = { kind, entries: list, destDir, existing };
+      else runTransfer(kind, list, destDir);
+    };
+    const shown = listingOf(kind, destDir);
+    if (shown) check(shown);
+    else void fetchListing(kind, destDir).then(check);
   }
 
   function runTransfer(kind: 'upload' | 'download', entries: FileEntryDto[], destDir: string): void {
@@ -830,21 +811,16 @@
   }
 
   // Dropped from the file manager: files or folders, which the backend tells apart.
-  function uploadExternal(paths: string[]): void {
-    if (!view) return;
+  function uploadExternal(paths: string[], destDir: string): void {
     const entries = paths
       .map((path): FileEntryDto => ({ path, name: path.split(/[\\/]/).pop() ?? '', size: 0, isDir: false }))
       .filter((file) => file.name && file.name !== '.' && file.name !== '..');
-    transferChecked('upload', entries, view.remote.path);
+    transferChecked('upload', entries, destDir);
   }
 
   function download(): void {
     if (!view) return;
     transferChecked('download', remoteDownloads, view.local.path);
-  }
-
-  function startDrag(side: PaneSide, entry: FileEntryDto): void {
-    dragged = { side, entry };
   }
 
   // Moves or copies `entries` into `destDir` on the host. A move is an SFTP rename, so a
@@ -890,30 +866,83 @@
     relocate(remoteMarked, leftPane.path, mode);
   }
 
-  /** Ctrl (Option on macOS, as in Finder) held at the drop copies instead of moving. */
-  function isCopyDrop(event: DragEvent): boolean {
-    return event.ctrlKey || event.altKey;
+  // Drag and drop (sftpDrag.ts). Both panes behave alike: what a drop does depends only
+  // on which machine each side is on — between this computer and the host it's an
+  // upload or a download, on one machine a move (Ctrl/Option: a copy, on the host). A
+  // drop lands in the pane's folder, or in the folder row it is let go on.
+
+  /** Whether a pane shows the host's files (the right always; the left when switched). */
+  function onHost(side: PaneSide): boolean {
+    return side === 'remote' || leftHost;
   }
 
-  function dropOn(side: PaneSide, event: DragEvent): void {
-    const id = backendId;
-    const source = dragged;
-    dragged = undefined;
-    if (id == null || !view || !source || source.side === side) return;
+  /** `path` without its last part (`/a/b` → `/a`, `C:\a` → `C:`), trailing separators ignored. */
+  function parentDir(path: string): string {
+    const trimmed = trimSep(path);
+    const at = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    return at <= 0 ? '/' : trimmed.slice(0, at);
+  }
 
-    if (leftHost) {
-      // Dragging a marked entry takes the whole selection with it, like a file manager.
-      const fromPane = source.side === 'local' ? leftPane : view.remote;
-      const entries = fromPane.marked.has(source.entry.path) ? markedEntries(fromPane) : [source.entry];
-      relocate(entries, side === 'local' ? leftPane.path : view.remote.path, isCopyDrop(event) ? 'copy' : 'move');
+  function trimSep(path: string): string {
+    return path.replace(/[\\/]+$/, '') || '/';
+  }
+
+  /** Into the folder it is already in, onto itself, or into a folder below itself. */
+  function goesNowhere(entry: FileEntryDto, dir: string): boolean {
+    const to = trimSep(dir);
+    const from = trimSep(entry.path);
+    return to === from || to.startsWith(`${from}/`) || to.startsWith(`${from}\\`) || to === trimSep(parentDir(entry.path));
+  }
+
+  function planDrop(side: PaneSide, source: DragSource, dir: string, copy: boolean): DropPlan | null {
+    if (!view) return null;
+    const into = folderName(dir);
+    const toHost = onHost(side);
+    if (source.kind === 'files') {
+      // From the file manager: only to the host — this computer has them already.
+      return toHost ? { effect: 'copy', action: 'upload', label: `Upload to ${into}` } : null;
+    }
+    const what = itemsLabel(source.entries);
+    const fromHost = onHost(source.from);
+    if (fromHost !== toHost) {
+      return toHost
+        ? { effect: 'copy', action: 'upload', label: `Upload ${what} to ${into}` }
+        : { effect: 'copy', action: 'download', label: `Download ${what} to ${into}` };
+    }
+    if (source.entries.some((e) => goesNowhere(e, dir))) return null;
+    // This computer only moves (a rename); the host copies too, with `cp` there.
+    if (copy && !toHost) return null;
+    return copy
+      ? { effect: 'copy', action: 'copy', label: `Copy ${what} into ${into}` }
+      : { effect: 'move', action: 'move', label: `Move ${what} into ${into}` };
+  }
+
+  function dropInto(side: PaneSide, dropped: Dropped, dir: string, copy: boolean): void {
+    if (!view || planDrop(side, dropped.kind === 'files' ? { kind: 'files' } : dropped, dir, copy) === null) return;
+    if (dropped.kind === 'files') {
+      uploadExternal(dropped.paths, dir);
       return;
     }
-    // Dragging a marked entry takes the whole selection with it, as above.
-    const fromPane = source.side === 'local' ? view.local : view.remote;
-    const entries = fromPane.marked.has(source.entry.path) ? markedEntries(fromPane) : [source.entry];
-    if (source.side === 'local' && side === 'remote') transferChecked('upload', entries, view.remote.path);
-    else if (source.side === 'remote' && side === 'local') transferChecked('download', entries, view.local.path);
+    const toHost = onHost(side);
+    const fromHost = onHost(dropped.from);
+    if (fromHost && toHost) relocate(dropped.entries, dir, copy ? 'copy' : 'move');
+    else if (toHost) transferChecked('upload', dropped.entries, dir);
+    else if (fromHost) transferChecked('download', dropped.entries, dir);
+    else moveLocal(dropped.entries, dir);
   }
+
+  /** On this computer, into another folder; a name already there is refused, not replaced. */
+  function moveLocal(entries: FileEntryDto[], dir: string): void {
+    void localAction(async () => {
+      for (const entry of entries) await localRename(entry.path, joinLocal(dir, entry.name));
+    });
+  }
+
+  // While this tab is shown, a drop outside the panes does nothing (rather than the
+  // window opening the dropped file).
+  $effect(() => {
+    if (active) return guardWindowDrops();
+  });
 
   function remove(): void {
     enqueue(
@@ -1432,7 +1461,7 @@
         <SftpPane
           title={leftHost ? `${session.hostName} · 2` : 'Local'}
           pane={leftPane}
-          dragDirs
+          side="local"
           showOwner={leftHost}
           onShownChange={(shown) => keepMarks('local', shown)}
           onNavigate={(e) => navigate('local', e)}
@@ -1441,8 +1470,8 @@
           onSelectRange={(p, shown) => selectRange('local', p, shown)}
           onClearMarks={() => clearMarks('local')}
           onOpenFile={(e) => void openFile('local', e)}
-          onDragStart={(e) => startDrag('local', e)}
-          onDrop={(event) => dropOn('local', event)}
+          dropPlan={(source, dir, copy) => planDrop('local', source, dir, copy)}
+          onDropped={(dropped, dir, copy) => dropInto('local', dropped, dir, copy)}
           onEntryContextMenu={(e, event) => openEntryContextMenu('local', e, event)}
           onEmptyContextMenu={(event) => openEmptyContextMenu('local', event)}
           onPathContextMenu={(event) => openPathContextMenu('local', event)}
@@ -1538,8 +1567,8 @@
 
       <SftpPane
         title={session.hostName}
+        side="remote"
         pane={view.remote}
-        dragDirs
         onNavigate={(e) => navigate('remote', e)}
         onToggleMark={(p) => toggleMark('remote', p)}
         onSelectOnly={(p) => selectOnly('remote', p)}
@@ -1548,8 +1577,8 @@
         showOwner
         onClearMarks={() => clearMarks('remote')}
         onOpenFile={(e) => void openFile('remote', e)}
-        onDragStart={(e) => startDrag('remote', e)}
-        onDrop={(event) => dropOn('remote', event)}
+        dropPlan={(source, dir, copy) => planDrop('remote', source, dir, copy)}
+        onDropped={(dropped, dir, copy) => dropInto('remote', dropped, dir, copy)}
         onEntryContextMenu={(e, event) => openEntryContextMenu('remote', e, event)}
         onEmptyContextMenu={(event) => openEmptyContextMenu('remote', event)}
         onPathContextMenu={(event) => openPathContextMenu('remote', event)}

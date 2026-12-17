@@ -154,6 +154,13 @@ export async function sftpList(sessionId: number, path: string): Promise<void> {
   if (res.status === 'error') throw new Error(res.error.message);
 }
 
+/** A remote folder's entries, returned rather than shown in a pane. */
+export async function sftpListEntries(sessionId: number, path: string): Promise<FileEntryDto[]> {
+  const res = await commands.sftpListEntries(sessionId, path);
+  if (res.status === 'error') throw new Error(res.error.message);
+  return res.data;
+}
+
 // The mutating sftp_* commands take the op id their `sftp-op-done` (and, for a transfer,
 // `transfer-progress`) events echo back, so an event is tied to its op by id rather than
 // by arrival order — ops of a batch run side by side (stores/sftpQueue.ts).

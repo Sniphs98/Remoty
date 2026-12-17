@@ -56,6 +56,18 @@ export function registerSftpIpc(ipcMain: IpcMain, state: GuiState): void {
       .catch((err: Error) => state.emit('sftp-disconnected', { sessionId, reason: `ListDir failed: ${err.message}` }));
   });
 
+  // A folder's listing handed straight back, not shown in a pane: what a drop into a
+  // folder that isn't open is checked against before it could overwrite anything.
+  ipcMain.handle('sftp_list_entries', async (_event, sessionId: number, path: string) => {
+    const manager = state.getSftp(sessionId);
+    if (manager === undefined) throw toCommandError(new Error('the SFTP session is closed'));
+    try {
+      return await manager.listDir(path);
+    } catch (err) {
+      throw toCommandError(err);
+    }
+  });
+
   // Transfers still running, by session and op id, so `sftp_cancel` can stop them.
   const running = new Map<string, AbortController>();
   const runKey = (sessionId: number, opId: number | undefined): string => `${sessionId}:${opId ?? '-'}`;

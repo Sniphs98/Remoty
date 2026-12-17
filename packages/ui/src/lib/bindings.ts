@@ -75,6 +75,9 @@ export const commands = {
   async sftpList(sessionId: number, path: string): Promise<Result<null, CommandError>> {
     return call('sftp_list', sessionId, path);
   },
+  async sftpListEntries(sessionId: number, path: string): Promise<Result<FileEntryDto[], CommandError>> {
+    return call('sftp_list_entries', sessionId, path);
+  },
   async sftpUpload(sessionId: number, local: string, remote: string, opId?: number): Promise<Result<null, CommandError>> {
     return call('sftp_upload', sessionId, local, remote, opId);
   },

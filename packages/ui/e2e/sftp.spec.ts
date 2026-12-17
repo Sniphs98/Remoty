@@ -137,6 +137,10 @@ async function boot(
               );
               return Promise.resolve(null);
             }
+            case 'sftp_list_entries': {
+              const [, path] = args as [number, string];
+              return Promise.resolve(remote[path] ?? []);
+            }
             case 'sftp_upload': {
               const [sessionId, src, dest, opId] = args as [number, string, string, number];
               sftpCalls.push(`upload ${src}`);
@@ -221,8 +225,12 @@ async function boot(
             case 'local_rename': {
               const [from, to] = args as [string, string];
               sftpCalls.push(`local-rename ${from} ${to}`);
+              // Into another folder too: the entry leaves its folder for the target's.
               const e = (local[parentOf(from)] ?? []).find((x) => x.path === from);
-              if (e) Object.assign(e, { path: to, name: baseName(to) });
+              if (e) {
+                local[parentOf(from)] = local[parentOf(from)].filter((x) => x !== e);
+                (local[parentOf(to)] ||= []).push({ ...e, path: to, name: baseName(to) });
+              }
               return Promise.resolve(null);
             }
             case 'local_trash': {
@@ -1223,6 +1231,103 @@ test.describe('the path bar', () => {
     await page.getByRole('region', { name: 'web-1 · 2', exact: true }).getByTestId('pane-path').click();
     await page.getByRole('dialog', { name: 'Go to a folder' }).getByRole('button', { name: 'This computer' }).click();
     await expect(page.getByRole('region', { name: 'Local file list' }).getByText('notes.txt')).toBeVisible();
+  });
+});
+
+test.describe('drag and drop', () => {
+  const localList = (page: Page) => page.getByRole('region', { name: 'Local file list' });
+  const remoteList = (page: Page) => page.getByRole('region', { name: 'web-1 file list' });
+  const calls = (page: Page) => page.evaluate(() => (window as unknown as { __sftpCalls: string[] }).__sftpCalls);
+  const complete = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __completeTransfer: () => void }).__completeTransfer());
+
+  async function open(page: Page): Promise<void> {
+    await boot(page);
+    await page.getByTitle('files on web-1').click();
+    await expect(localList(page).getByText('notes.txt')).toBeVisible();
+    await expect(remoteList(page).getByText('config.yml')).toBeVisible();
+  }
+
+  test('a local file dragged onto the server pane uploads, and says so while over it', async ({ page }) => {
+    await open(page);
+    await localList(page).getByRole('button', { name: 'notes.txt' }).hover();
+    await page.mouse.down();
+    await remoteList(page).getByRole('button', { name: 'app.log' }).hover();
+    await remoteList(page).getByRole('button', { name: 'app.log' }).hover({ position: { x: 20, y: 5 } });
+    await expect(remoteList(page).getByTestId('drop-label')).toHaveText('Upload notes.txt to /');
+    await expect(remoteList(page)).toHaveAttribute('data-drop-target', 'pane');
+    await page.mouse.up();
+
+    await expect(remoteList(page).getByTestId('drop-label')).toHaveCount(0);
+    expect(await calls(page)).toContain('upload /home/user/notes.txt');
+    await complete(page);
+    await expect(remoteList(page).getByText('notes.txt')).toBeVisible();
+  });
+
+  test('dropped on a folder row, it goes into that folder, which lights up', async ({ page }) => {
+    await open(page);
+    await localList(page).getByRole('button', { name: 'notes.txt' }).hover();
+    await page.mouse.down();
+    await remoteList(page).getByRole('button', { name: 'var', exact: true }).hover();
+    await remoteList(page).getByRole('button', { name: 'var', exact: true }).hover({ position: { x: 20, y: 5 } });
+    await expect(remoteList(page).getByTestId('drop-label')).toHaveText('Upload notes.txt to var');
+    await expect(remoteList(page)).toHaveAttribute('data-drop-target', 'row');
+    await page.mouse.up();
+
+    await complete(page);
+    await remoteList(page).getByRole('button', { name: 'var', exact: true }).click();
+    await expect(remoteList(page).getByText('notes.txt')).toBeVisible();
+  });
+
+  test('a server file dragged onto a local folder downloads into it', async ({ page }) => {
+    await open(page);
+    await remoteList(page).getByRole('button', { name: 'config.yml' }).dragTo(
+      localList(page).getByRole('button', { name: 'work', exact: true })
+    );
+    expect(await calls(page)).toContain('download /config.yml');
+    await complete(page);
+    await localList(page).getByRole('button', { name: 'work', exact: true }).click();
+    await expect(localList(page).getByText('config.yml')).toBeVisible();
+  });
+
+  test('on one side, a file dragged onto a folder moves into it — on both sides alike', async ({ page }) => {
+    await open(page);
+    await localList(page).getByRole('button', { name: 'notes.txt' }).dragTo(
+      localList(page).getByRole('button', { name: 'work', exact: true })
+    );
+    expect(await calls(page)).toContain('local-rename /home/user/notes.txt /home/user/work/notes.txt');
+    await expect(localList(page).getByText('notes.txt')).toHaveCount(0);
+
+    await remoteList(page).getByRole('button', { name: 'app.log' }).dragTo(
+      remoteList(page).getByRole('button', { name: 'var', exact: true })
+    );
+    expect(await calls(page)).toContain('rename /app.log');
+    await expect(remoteList(page).getByText('app.log')).toHaveCount(0);
+  });
+
+  test('over its own folder a drag offers nothing, and does nothing', async ({ page }) => {
+    await open(page);
+    await localList(page).getByRole('button', { name: 'notes.txt' }).hover();
+    await page.mouse.down();
+    await localList(page).hover({ position: { x: 40, y: 200 } });
+    await localList(page).hover({ position: { x: 50, y: 210 } });
+    await expect(localList(page)).not.toHaveAttribute('data-drop-target', /.+/);
+    await expect(localList(page).getByTestId('drop-label')).toHaveCount(0);
+    await page.mouse.up();
+    expect(await calls(page)).toEqual([]);
+  });
+
+  test('every marked entry goes when one of them is dragged', async ({ page }) => {
+    await open(page);
+    await remoteList(page).getByRole('checkbox', { name: 'Mark app.log' }).click();
+    await remoteList(page).getByRole('checkbox', { name: 'Mark photo.png' }).click();
+    await remoteList(page).getByRole('button', { name: 'app.log' }).hover();
+    await page.mouse.down();
+    await localList(page).hover({ position: { x: 40, y: 200 } });
+    await localList(page).hover({ position: { x: 50, y: 210 } });
+    await expect(localList(page).getByTestId('drop-label')).toHaveText('Download 2 items to user');
+    await page.mouse.up();
+    expect(await calls(page)).toEqual(expect.arrayContaining(['download /app.log', 'download /photo.png']));
   });
 });
 
