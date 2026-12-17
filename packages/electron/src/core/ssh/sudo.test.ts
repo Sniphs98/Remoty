@@ -120,7 +120,8 @@ describe('sudoScript, run by sh', () => {
   it('sets permission bits', () => {
     writeFileSync(join(dir, 'script.sh'), '');
     expect(run({ kind: 'chmod', path: join(dir, 'script.sh'), mode: 0o750 }).ok).toBe(true);
-    expect(lstatSync(join(dir, 'script.sh')).mode & 0o7777).toBe(0o750);
+    // Windows (Git Bash's sh) keeps no Unix modes: the script runs, the bits aren't kept.
+    if (process.platform !== 'win32') expect(lstatSync(join(dir, 'script.sh')).mode & 0o7777).toBe(0o750);
     expect(() => sudoScript({ kind: 'chmod', path: '/x', mode: 0o10000 })).toThrow(/invalid mode/);
   });
 
