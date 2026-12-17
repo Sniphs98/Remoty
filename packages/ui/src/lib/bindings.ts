@@ -81,6 +81,9 @@ export const commands = {
   async sftpDownload(sessionId: number, local: string, remote: string, opId?: number): Promise<Result<null, CommandError>> {
     return call('sftp_download', sessionId, local, remote, opId);
   },
+  async sftpDownloadDir(sessionId: number, local: string, remote: string, opId?: number): Promise<Result<null, CommandError>> {
+    return call('sftp_download_dir', sessionId, local, remote, opId);
+  },
   async sftpMkdir(sessionId: number, path: string, opId?: number): Promise<Result<null, CommandError>> {
     return call('sftp_mkdir', sessionId, path, opId);
   },

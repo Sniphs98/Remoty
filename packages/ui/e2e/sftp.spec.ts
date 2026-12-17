@@ -145,6 +145,18 @@ async function boot(
               });
               return Promise.resolve(null);
             }
+            case 'sftp_download_dir': {
+              const [sessionId, dest, src, opId] = args as [number, string, string, number];
+              sftpCalls.push(`download-dir ${src}`);
+              const tid = ++nextTransfer;
+              setTimeout(() => fire('transfer-progress', { sessionId, transferId: tid, opId, done: 3, total: 18 }), 0);
+              completions.push(() => {
+                const list = (local[parentOf(dest)] ||= []);
+                if (!list.some((e) => e.path === dest)) list.push({ name: baseName(dest), path: dest, size: 0, isDir: true });
+                fire('sftp-op-done', { sessionId, opId, ok: true });
+              });
+              return Promise.resolve(null);
+            }
             case 'sftp_delete': {
               const [sessionId, path, opId] = args as [number, string, number];
               sftpCalls.push(`delete ${path}`);
@@ -328,6 +340,35 @@ test('round-trip: upload a local file to the remote, then download a remote file
   await expect(page.getByLabel('transfer progress')).toBeVisible();
   await page.evaluate(() => (window as unknown as { __completeTransfer: () => void }).__completeTransfer());
   await expect(localPane.getByText('config.yml')).toBeVisible();
+});
+
+test('a whole folder downloads as one transfer, from the button or the right-click menu', async ({ page }) => {
+  await boot(page);
+  await page.getByTitle('files on web-1').click();
+  const localPane = page.getByRole('region', { name: 'Local' });
+  const remotePane = page.getByRole('region', { name: 'web-1', exact: true });
+  const calls = () => page.evaluate(() => (window as unknown as { __sftpCalls: string[] }).__sftpCalls.slice());
+  await expect(remotePane.getByText('config.yml')).toBeVisible();
+
+  // Marked folder + file: Download takes both, the folder as one op.
+  await remotePane.getByRole('checkbox', { name: 'Mark var' }).click();
+  await remotePane.getByRole('checkbox', { name: 'Mark config.yml' }).click();
+  await page.getByRole('button', { name: 'Download' }).click();
+  await expect.poll(async () => (await calls()).sort()).toEqual(['download /config.yml', 'download-dir /var']);
+  await expect(page.getByLabel('transfer progress')).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as unknown as { __completeTransfer: () => void };
+    w.__completeTransfer();
+    w.__completeTransfer();
+  });
+  await expect(localPane.getByTitle('var', { exact: true })).toBeVisible();
+
+  // The context menu offers it on a folder alone, too.
+  await remotePane.getByRole('checkbox', { name: 'Mark config.yml' }).click();
+  await remotePane.getByTitle('var', { exact: true }).click({ button: 'right' });
+  await page.getByRole('menu').getByRole('menuitem', { name: 'Download', exact: true }).click();
+  await expect.poll(calls).toContain('download-dir /var');
+  await expect.poll(async () => (await calls()).filter((c) => c === 'download-dir /var').length).toBe(2);
 });
 
 test('an inactive tab’s modal never overlays another entity (§2 exactly-one-active)', async ({

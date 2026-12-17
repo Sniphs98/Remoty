@@ -74,6 +74,18 @@ export function registerSftpIpc(ipcMain: IpcMain, state: GuiState): void {
       .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message }));
   });
 
+  // A whole folder: walks it on the host, then fetches every file below it. One op
+  // and one progress bar for the folder, not one per file.
+  ipcMain.handle('sftp_download_dir', (_event, sessionId: number, local: string, remote: string, opId?: number) => {
+    const manager = state.getSftp(sessionId);
+    if (manager === undefined) return;
+    const transferId = state.allocateTransferId();
+    manager
+      .downloadDir(remote, local, (done, total) => state.emit('transfer-progress', { sessionId, transferId, opId, done, total }))
+      .then(() => state.emit('sftp-op-done', { sessionId, opId, ok: true }))
+      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message }));
+  });
+
   ipcMain.handle('sftp_mkdir', (_event, sessionId: number, path: string, opId?: number) => {
     const manager = state.getSftp(sessionId);
     if (manager === undefined) return;

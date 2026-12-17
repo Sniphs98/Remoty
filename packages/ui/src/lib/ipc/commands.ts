@@ -175,6 +175,13 @@ export async function sftpDownload(
   if (res.status === 'error') throw new Error(res.error.message);
 }
 
+/** Download a remote folder with everything below it into a local folder; progress
+ *  (across the whole folder) arrives as `transfer-progress`. */
+export async function sftpDownloadDir(sessionId: number, local: string, remote: string, opId?: number): Promise<void> {
+  const res = await commands.sftpDownloadDir(sessionId, local, remote, opId);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
 /** Create a remote directory; completion arrives as `sftp-op-done`. */
 export async function sftpMkdir(sessionId: number, path: string, opId?: number): Promise<void> {
   const res = await commands.sftpMkdir(sessionId, path, opId);

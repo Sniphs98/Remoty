@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -103,6 +103,35 @@ describe('SftpManager against the test target', () => {
       await Promise.all(names.map((n) => m.delete(`${dir}/${n}`)));
       expect(await m.listDir(dir)).toEqual([expect.objectContaining({ name: '..' })]);
     } finally {
+      await m.delete(dir).catch(() => {});
+      await rm(local, { recursive: true, force: true });
+    }
+  });
+
+  it('downloads a whole folder, nested folders and all, with progress across it', async () => {
+    manager = await SftpManager.connect(testTargetHost());
+    const m = manager;
+    const local = await mkdtemp(join(tmpdir(), 'remoty-dir-'));
+    const dir = `/home/remoty/it-dir-${Date.now()}`;
+    try {
+      await m.mkdir(dir);
+      await m.mkdir(`${dir}/sub`);
+      await m.mkdir(`${dir}/sub/empty`);
+      await m.writeFile(`${dir}/a.txt`, 'alpha');
+      await m.writeFile(`${dir}/sub/b.txt`, 'bravo!');
+
+      const reports: Array<[number, number]> = [];
+      await m.downloadDir(dir, join(local, 'copy'), (done, total) => reports.push([done, total]));
+
+      expect(await readFile(join(local, 'copy', 'a.txt'), 'utf-8')).toBe('alpha');
+      expect(await readFile(join(local, 'copy', 'sub', 'b.txt'), 'utf-8')).toBe('bravo!');
+      expect(await readdir(join(local, 'copy', 'sub', 'empty'))).toEqual([]);
+      expect(reports.at(-1)).toEqual([11, 11]);
+    } finally {
+      await m.delete(`${dir}/sub/b.txt`).catch(() => {});
+      await m.delete(`${dir}/sub/empty`).catch(() => {});
+      await m.delete(`${dir}/sub`).catch(() => {});
+      await m.delete(`${dir}/a.txt`).catch(() => {});
       await m.delete(dir).catch(() => {});
       await rm(local, { recursive: true, force: true });
     }
