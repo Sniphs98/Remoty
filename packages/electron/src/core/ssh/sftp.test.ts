@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { copyCommand, guardTransferPaths, listLocalDir, posixParent, previewLocalFile, sortEntries, throttleProgress, type FileEntry } from './sftp.js';
+import { copyCommand, guardTransferPaths, isSafeLocalName, planFolderDownload, type RemoteListing, listLocalDir, posixParent, previewLocalFile, sortEntries, throttleProgress, type FileEntry } from './sftp.js';
 
 // sftp.rs is almost entirely I/O against a live SFTP session (untestable
 // without a real server); this ports what's pure or exercisable against the
@@ -156,5 +156,58 @@ describe('throttleProgress', () => {
       [5, 10],
       [10, 10]
     ]);
+  });
+});
+
+describe('planFolderDownload', () => {
+  const tree: Record<string, RemoteListing[]> = {
+    '/srv/site': [
+      { name: '.', kind: 'dir', size: 0 },
+      { name: '..', kind: 'dir', size: 0 },
+      { name: 'index.html', kind: 'file', size: 10 },
+      { name: 'assets', kind: 'dir', size: 0 },
+      { name: 'current', kind: 'link', size: 0 },
+      { name: 'latest.log', kind: 'link', size: 0 },
+      { name: 'sock', kind: 'other', size: 0 }
+    ],
+    '/srv/site/assets': [
+      { name: 'app.js', kind: 'file', size: 32 },
+      { name: 'empty', kind: 'dir', size: 0 }
+    ],
+    '/srv/site/assets/empty': []
+  };
+  const list = async (path: string): Promise<RemoteListing[]> => tree[path] ?? [];
+  const statLink = async (path: string) =>
+    path.endsWith('/current') ? { isDir: true, isFile: false, size: 0 } : { isDir: false, isFile: true, size: 5 };
+
+  it('lists every file and subfolder below the folder, with the bytes in all', async () => {
+    const plan = await planFolderDownload('/srv/site', list, statLink, 'linux');
+    expect(plan.dirs).toEqual([['assets'], ['assets', 'empty']]);
+    expect(plan.files).toEqual([
+      { rel: ['index.html'], remote: '/srv/site/index.html', size: 10 },
+      { rel: ['assets', 'app.js'], remote: '/srv/site/assets/app.js', size: 32 },
+      { rel: ['latest.log'], remote: '/srv/site/latest.log', size: 5 }
+    ]);
+    expect(plan.total).toBe(47);
+  });
+
+  it('follows a link to a file but not one to a folder', async () => {
+    const plan = await planFolderDownload('/srv/site', list, statLink, 'linux');
+    expect(plan.files.map((f) => f.rel.join('/'))).toContain('latest.log');
+    expect(plan.dirs.map((d) => d.join('/'))).not.toContain('current');
+  });
+
+  it('refuses a name this computer cannot hold, before anything is written', async () => {
+    const odd = async (): Promise<RemoteListing[]> => [{ name: 'a\\b.txt', kind: 'file', size: 1 }];
+    await expect(planFolderDownload('/x', odd, statLink, 'win32')).rejects.toThrow(/cannot save/);
+    await expect(planFolderDownload('/x', odd, statLink, 'linux')).resolves.toMatchObject({ total: 1 });
+  });
+});
+
+describe('isSafeLocalName', () => {
+  it('rejects names that would leave the destination folder', () => {
+    for (const name of ['', '.', '..', 'a/b', 'nul\0']) expect(isSafeLocalName(name, 'linux')).toBe(false);
+    expect(isSafeLocalName('..\\evil', 'win32')).toBe(false);
+    expect(isSafeLocalName('my..file.txt', 'linux')).toBe(true);
   });
 });

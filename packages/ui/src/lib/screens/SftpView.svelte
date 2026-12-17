@@ -38,6 +38,7 @@
     sftpClose,
     sftpUpload,
     sftpDownload,
+    sftpDownloadDir,
     sftpMkdir,
     sftpRename,
     sftpCopy,
@@ -188,7 +189,8 @@
   const leftMarked = $derived(markedEntries(leftPane));
   const localMarkedFiles = $derived(leftHost ? [] : leftMarked.filter((e) => !e.isDir));
   const remoteMarked = $derived(view ? markedEntries(view.remote) : []);
-  const remoteMarkedFiles = $derived(remoteMarked.filter((e) => !e.isDir));
+  // Files and folders alike: a folder downloads with everything below it.
+  const remoteDownloads = $derived(remoteMarked.filter((e) => e.name !== '..'));
   const singleRemoteMark = $derived(remoteMarked.length === 1 ? remoteMarked[0] : undefined);
 
   function errMsg(err: unknown): string {
@@ -593,7 +595,7 @@
     const entries = fileClip.entries as FileEntryDto[];
     if (plan.kind === 'relocate') relocate(entries, dir, plan.mode);
     else if (plan.kind === 'upload') enqueue(...entries.filter((e) => !e.isDir).map((e) => uploadOp(e.path, dir, e.name)));
-    else if (plan.kind === 'download') enqueue(...entries.filter((e) => !e.isDir).map((e) => downloadOp(e.path, dir, e.name)));
+    else if (plan.kind === 'download') enqueue(...entries.map((e) => downloadOp(e.path, dir, e.name, e.isDir)));
     else return;
     // A cut is used up by its paste; a copy can be pasted again.
     if (fileClip.mode === 'cut') fileClip = null;
@@ -730,14 +732,16 @@
     };
   }
 
-  function downloadOp(remotePath: string, localDir: string, name: string): BatchOp {
+  /** A file, or a whole folder (`isDir`) with everything below it — one op, one
+   *  progress bar, either way. */
+  function downloadOp(remotePath: string, localDir: string, name: string, isDir = false): BatchOp {
     const dest = joinLocal(localDir, name);
     return {
       kind: 'download',
       name,
       refresh: 'local',
       key: opKey('local', dest),
-      send: (sid, opId) => sftpDownload(sid, dest, remotePath, opId)
+      send: (sid, opId) => (isDir ? sftpDownloadDir : sftpDownload)(sid, dest, remotePath, opId)
     };
   }
 
@@ -761,11 +765,12 @@
   function download(): void {
     if (!view) return;
     const dir = view.local.path;
-    enqueue(...remoteMarkedFiles.map((file) => downloadOp(file.path, dir, file.name)));
+    enqueue(...remoteDownloads.map((entry) => downloadOp(entry.path, dir, entry.name, entry.isDir)));
   }
 
   function startDrag(side: PaneSide, entry: FileEntryDto): void {
-    if (entry.isDir && !leftHost) return;
+    // Folders drag from the host (a download takes them whole), not from this computer.
+    if (entry.isDir && !leftHost && side === 'local') return;
     dragged = { side, entry };
   }
 
@@ -830,12 +835,11 @@
       relocate(entries, side === 'local' ? leftPane.path : view.remote.path, isCopyDrop(event) ? 'copy' : 'move');
       return;
     }
-    if (source.entry.isDir) return;
-
     if (source.side === 'local' && side === 'remote') {
+      if (source.entry.isDir) return;
       enqueue(uploadOp(source.entry.path, view.remote.path, source.entry.name));
     } else if (source.side === 'remote' && side === 'local') {
-      enqueue(downloadOp(source.entry.path, view.local.path, source.entry.name));
+      enqueue(downloadOp(source.entry.path, view.local.path, source.entry.name, source.entry.isDir));
     }
   }
 
@@ -1013,7 +1017,7 @@
     entry: FileEntryDto
   ): ContextMenuItem[] {
     const count = remoteMarked.length;
-    const files = remoteMarkedFiles.length;
+    const downloads = remoteDownloads.length;
     return [
       { label: 'Open', icon: entry.isDir ? 'folder' : 'file', onSelect: () => openEntry('remote', entry), disabled: count > 1 },
       ...clipboardItems('remote', entry),
@@ -1022,7 +1026,7 @@
             { label: count > 1 ? `Move ${count} items to the left folder` : 'Move to the left folder', icon: 'arrow-left', onSelect: () => rightToLeft('move'), disabled: count === 0 },
             { label: count > 1 ? `Copy ${count} items to the left folder` : 'Copy to the left folder', icon: 'file', onSelect: () => rightToLeft('copy'), disabled: count === 0 }
           ] satisfies ContextMenuItem[]
-        : [{ label: files > 1 ? `Download ${files} files` : 'Download', icon: 'download', onSelect: download, disabled: files === 0 }] satisfies ContextMenuItem[]),
+        : [{ label: downloads > 1 ? `Download ${downloads} items` : 'Download', icon: 'download', onSelect: download, disabled: downloads === 0 }] satisfies ContextMenuItem[]),
       { label: 'Rename', icon: 'edit', onSelect: () => openPrompt('rename'), disabled: !singleRemoteMark },
       { label: count > 1 ? `Delete ${count} items` : 'Delete', icon: 'trash', danger: true, onSelect: () => (deleteConfirm = true), disabled: count === 0 },
       {
@@ -1313,7 +1317,7 @@
       <SftpPane
         title={session.hostName}
         pane={view.remote}
-        dragDirs={leftHost}
+        dragDirs
         onNavigate={(e) => navigate('remote', e)}
         onToggleMark={(p) => toggleMark('remote', p)}
         onSelectOnly={(p) => selectOnly('remote', p)}
@@ -1367,8 +1371,8 @@
             <button
               type="button"
               class={toolBtn}
-              title="Download marked files to the local directory"
-              disabled={remoteMarkedFiles.length === 0}
+              title="Download marked files and folders to the local directory"
+              disabled={remoteDownloads.length === 0}
               onclick={download}
             >
               <Icon name="download" size={13} />

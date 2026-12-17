@@ -1,5 +1,5 @@
-import { open, readdir, stat } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { mkdir, open, readdir, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import type { SFTPWrapper } from 'ssh2';
 
 import type { Host } from './client.js';
@@ -102,6 +102,74 @@ export function throttleProgress(
   };
 }
 
+/** What a folder download walks: one entry of a remote listing. A symlink is
+ *  reported as such (SFTP lists with lstat semantics), so the walk decides
+ *  whether to follow it. */
+export interface RemoteListing {
+  name: string;
+  kind: 'dir' | 'file' | 'link' | 'other';
+  size: number;
+}
+
+/** Everything a folder download fetches: the subfolders to create and the files to
+ *  copy, each as path segments below the folder, plus the bytes in all. */
+export interface FolderPlan {
+  dirs: string[][];
+  files: { rel: string[]; remote: string; size: number }[];
+  total: number;
+}
+
+/** Files fetched side by side in a folder download. Each one already runs
+ *  `fastGet`'s parallel reads, so a few at once is enough to keep a folder of
+ *  small files from waiting out one round trip after another. */
+export const FOLDER_DOWNLOAD_CONCURRENCY = 4;
+
+/** Whether `name` (from a remote listing) can be a single file or folder name on
+ *  this computer — never a way to climb out of the destination folder. */
+export function isSafeLocalName(name: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (name === '' || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) return false;
+  return platform !== 'win32' || !name.includes('\\');
+}
+
+/**
+ * Walks the remote folder `root` and lists what downloading it means. Symlinks to
+ * files are fetched as files (their content); symlinks to folders are left out, so
+ * a link back up the tree can't make the walk run forever. Sockets, devices and the
+ * like are left out too. A name this computer can't hold as a file name rejects
+ * the whole plan before anything is written.
+ */
+export async function planFolderDownload(
+  root: string,
+  list: (path: string) => Promise<RemoteListing[]>,
+  statLink: (path: string) => Promise<{ isDir: boolean; isFile: boolean; size: number } | undefined>,
+  platform: NodeJS.Platform = process.platform
+): Promise<FolderPlan> {
+  const plan: FolderPlan = { dirs: [], files: [], total: 0 };
+  const walk = async (remote: string, rel: string[]): Promise<void> => {
+    for (const entry of await list(remote)) {
+      if (entry.name === '.' || entry.name === '..') continue;
+      if (!isSafeLocalName(entry.name, platform)) throw new Error(`cannot save "${entry.name}" (in ${remote}) on this computer`);
+      const path = remote.endsWith('/') ? `${remote}${entry.name}` : `${remote}/${entry.name}`;
+      const here = [...rel, entry.name];
+      let { kind, size } = entry;
+      if (kind === 'link') {
+        const target = await statLink(path);
+        kind = target?.isFile ? 'file' : 'other';
+        size = target?.size ?? 0;
+      }
+      if (kind === 'dir') {
+        plan.dirs.push(here);
+        await walk(path, here);
+      } else if (kind === 'file') {
+        plan.files.push({ rel: here, remote: path, size });
+        plan.total += size;
+      }
+    }
+  };
+  await walk(root, []);
+  return plan;
+}
+
 export class SftpManager {
   private constructor(
     private readonly sftp: SFTPWrapper,
@@ -149,6 +217,86 @@ export class SftpManager {
       const report = throttleProgress(onProgress);
       this.sftp.fastGet(remote, local, { step: (total, _nb, fsize) => report(total, fsize) }, (err) => (err ? reject(err) : resolve()));
     });
+  }
+
+  /** Downloads the remote folder `remote` with everything below it into `local`
+   *  (created if missing; files already there are overwritten, as a file download
+   *  does). Progress is reported across the whole folder: the bytes of every file. */
+  async downloadDir(remote: string, local: string, onProgress: (done: number, total: number) => void): Promise<void> {
+    guardTransferPaths(local, remote, 'destination');
+    const plan = await planFolderDownload(
+      remote,
+      (path) => this.listRaw(path),
+      (path) =>
+        new Promise((resolve) =>
+          this.sftp.stat(path, (err, attrs) =>
+            resolve(err ? undefined : { isDir: attrs.isDirectory(), isFile: attrs.isFile(), size: attrs.size })
+          )
+        )
+    );
+    await mkdir(local, { recursive: true });
+    for (const dir of plan.dirs) await mkdir(join(local, ...dir), { recursive: true });
+
+    const report = throttleProgress(onProgress);
+    const inFlight = new Map<number, number>();
+    let finished = 0;
+    const emit = (): void => {
+      let done = finished;
+      for (const bytes of inFlight.values()) done += bytes;
+      report(Math.min(done, plan.total), plan.total);
+    };
+    emit();
+
+    let next = 0;
+    let failed = false;
+    const worker = async (): Promise<void> => {
+      while (!failed && next < plan.files.length) {
+        const index = next++;
+        const file = plan.files[index];
+        inFlight.set(index, 0);
+        try {
+          await new Promise<void>((resolve, reject) => {
+            this.sftp.fastGet(
+              file.remote,
+              join(local, ...file.rel),
+              {
+                step: (got) => {
+                  inFlight.set(index, got);
+                  emit();
+                }
+              },
+              (err) => (err ? reject(err) : resolve())
+            );
+          });
+        } catch (err) {
+          failed = true;
+          throw err;
+        } finally {
+          inFlight.delete(index);
+        }
+        finished += file.size;
+        emit();
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(FOLDER_DOWNLOAD_CONCURRENCY, plan.files.length) }, worker));
+  }
+
+  /** One remote listing as the folder walk needs it — kinds by lstat, no `..`. */
+  private async listRaw(path: string): Promise<RemoteListing[]> {
+    const list = await new Promise<import('ssh2').FileEntryWithStats[]>((resolve, reject) => {
+      this.sftp.readdir(path, (err, entries) => (err ? reject(err) : resolve(entries)));
+    });
+    return list.map((entry) => ({
+      name: entry.filename,
+      size: entry.attrs.size,
+      kind: entry.attrs.isDirectory()
+        ? 'dir'
+        : entry.attrs.isSymbolicLink()
+          ? 'link'
+          : entry.attrs.isFile()
+            ? 'file'
+            : 'other'
+    }));
   }
 
   /** Uploads a local file to `remote`, reporting progress via `onProgress`. */
