@@ -318,10 +318,15 @@
         <div class="grid grid-cols-2 gap-3">
           <label class={label}>
             <span>Monitoring</span>
-            <Select bind:value={fields.monitoring} class={field}>
-              <option value="ssh">SSH metrics</option>
-              <option value="tcpPort">TCP port check</option>
-            </Select>
+            <Select
+              bind:value={fields.monitoring as string}
+              class={field}
+              aria-label="Monitoring"
+              options={[
+                { value: 'ssh', label: 'SSH metrics' },
+                { value: 'tcpPort', label: 'TCP port check' }
+              ]}
+            />
           </label>
           {#if fields.monitoring === 'tcpPort'}
             <label class={label}>

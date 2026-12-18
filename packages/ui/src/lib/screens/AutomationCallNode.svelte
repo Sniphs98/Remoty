@@ -86,15 +86,19 @@
     <span>Automation</span>
     <div class="flex items-center gap-1">
     <div class="min-w-0 flex-1">
-    <Select value={call.automation} onchange={(e: Event) => choose((e.currentTarget as HTMLSelectElement).value)} class="nodrag {input} font-sans" aria-label="Automation to run">
-      <option value="" disabled>Choose…</option>
-      {#if call.automation && !choices.includes(call.automation)}
-        <option value={call.automation}>{call.automation} (missing)</option>
-      {/if}
-      {#each choices as name (name)}
-        <option value={name}>{name}</option>
-      {/each}
-    </Select>
+    <Select
+      value={call.automation}
+      onValueChange={choose}
+      class="nodrag {input} font-sans"
+      aria-label="Automation to run"
+      placeholder="Choose…"
+      options={[
+        ...(call.automation && !choices.includes(call.automation)
+          ? [{ value: call.automation, label: `${call.automation} (missing)` }]
+          : []),
+        ...choices.map((name) => ({ value: name, label: name }))
+      ]}
+    />
     </div>
     <button
       type="button"

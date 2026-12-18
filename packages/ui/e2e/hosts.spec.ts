@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { pick } from './select';
 
 // Host management CRUD (tech-gui.md §4.1). e2e runs against the static SPA; the
 // Electron preload bridge is absent, so we install a `window.remoty` stub matching
@@ -327,8 +328,8 @@ test("a folder's gear renames it, moves it among the folders, and sorts its host
   await expect(dialog.getByText('There is a folder called "kunden" already')).toBeVisible();
 
   await dialog.getByLabel('Name', { exact: true }).fill('Lab');
-  await dialog.getByLabel('Position').selectOption({ label: 'After Kunden' });
-  await dialog.getByLabel('Sort hosts').selectOption({ label: 'By name (A–Z)' });
+  await pick(dialog.getByLabel('Position'), { label: 'After Kunden' });
+  await pick(dialog.getByLabel('Sort hosts'), { label: 'By name (A–Z)' });
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 

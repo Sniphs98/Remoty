@@ -3,11 +3,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
-// A bare `<select>` is drawn by the platform, not by the theme: WebKit paints macOS's
-// popup button over any colour utility on it, so one dropped straight into a form is a
-// bright native control in the middle of the app's own fields. The fix is structural —
-// route every select through `Select.svelte`, which strips that chrome — so guard it
-// structurally too, the way the colour-token rule is guarded.
+// A bare `<select>` is drawn by the platform, not by the theme: the closed field and,
+// above all, its open list look like the OS instead of the app. Dropdowns go through
+// `Select.svelte`, which is shadcn-svelte's Select (bits-ui, in ./ui/select) — so guard
+// it structurally, the way the colour-token rule is guarded.
 const SRC = fileURLToPath(new URL('../..', import.meta.url));
 const COMPONENT = 'lib/components/Select.svelte';
 
@@ -18,25 +17,17 @@ function svelteFiles(): string[] {
 }
 
 describe('select controls', () => {
-  it('only Select.svelte renders a raw <select>', () => {
+  it('no component renders a raw <select>', () => {
     const files = svelteFiles();
     expect(files.length).toBeGreaterThan(0);
 
-    const offenders = files.filter(
-      (file) => !file.replaceAll('\\', '/').endsWith(COMPONENT) && readFileSync(file, 'utf8').includes('<select')
-    );
+    const offenders = files.filter((file) => readFileSync(file, 'utf8').includes('<select'));
     expect(offenders).toEqual([]);
   });
 
-  it('Select.svelte strips the native control chrome', () => {
+  it('Select.svelte is the shadcn-svelte Select', () => {
     const source = readFileSync(join(SRC, COMPONENT), 'utf8');
-
-    // Without this the platform draws its own control and every colour utility on the
-    // element is ignored.
-    expect(source).toMatch(/<select[^>]*appearance-none/s);
-    // The chevron replaces the native one, so it has to stay out of the hit area and
-    // take its colour from the theme rather than a literal.
-    expect(source).toContain('pointer-events-none');
-    expect(source).toContain('stroke="currentColor"');
+    expect(source).toContain("from './ui/select'");
+    expect(source).not.toContain('<option');
   });
 });

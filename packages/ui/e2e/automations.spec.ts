@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expectChoice, pick } from './select';
 
 /** Types a snippet's command into its Monaco editor (`fill` can't), replacing what's there. */
 async function fillCommand(dialog: Locator, text: string): Promise<void> {
@@ -437,7 +438,7 @@ test('a node set to run on a host carries no host itself — the automation asks
   await page.getByRole('button', { name: 'Add parameter' }).click();
   await expect(page.getByLabel('Parameter 1 name')).toHaveValue('param');
   await page.getByLabel('Parameter 1 name').fill('host');
-  await page.getByRole('combobox', { name: 'Parameter 1 kind' }).selectOption('host');
+  await pick(page.getByRole('combobox', { name: 'Parameter 1 kind' }), 'host');
 
   // Existing params are editable in place, not just add-or-delete — rename it, then
   // rename it back (the run stub below keys its fake paramValues on the literal name
@@ -497,7 +498,7 @@ test('an upload step: added from the "+" menu, saved as a node without a snippet
   await expect(page.getByText('This automation runs something on a host — add a host parameter on the Start node')).toBeVisible();
   await page.getByRole('button', { name: 'Add parameter' }).click();
   await page.getByLabel('Parameter 1 name').fill('host');
-  await page.getByRole('combobox', { name: 'Parameter 1 kind' }).selectOption('host');
+  await pick(page.getByRole('combobox', { name: 'Parameter 1 kind' }), 'host');
   await page.getByRole('button', { name: 'Create automation' }).click();
   await expect(page.getByRole('heading', { name: 'Automations' })).toBeVisible();
 
@@ -574,7 +575,7 @@ test('leaving an automation with unsaved changes asks first: keep editing, disca
   await page.getByRole('dialog', { name: 'Pick a snippet' }).getByRole('button', { name: /Upload a file to the host/ }).click();
   await page.getByRole('button', { name: 'Add parameter' }).click();
   await page.getByLabel('Parameter 1 name').fill('host');
-  await page.getByRole('combobox', { name: 'Parameter 1 kind' }).selectOption('host');
+  await pick(page.getByRole('combobox', { name: 'Parameter 1 kind' }), 'host');
   const upload = page.locator('.svelte-flow__node', { hasText: 'Upload a file to the host' });
   await upload.getByLabel('From this computer').fill('image.tar.gz');
 
@@ -601,7 +602,7 @@ test('leaving an automation with unsaved changes asks first: keep editing, disca
   await page.getByRole('dialog', { name: 'Pick a snippet' }).getByRole('button', { name: /Upload a file to the host/ }).click();
   await page.getByRole('button', { name: 'Add parameter' }).click();
   await page.getByLabel('Parameter 1 name').fill('host');
-  await page.getByRole('combobox', { name: 'Parameter 1 kind' }).selectOption('host');
+  await pick(page.getByRole('combobox', { name: 'Parameter 1 kind' }), 'host');
   await page.getByRole('button', { name: 'Automations', exact: true }).click();
   await prompt.getByRole('button', { name: 'Save' }).click();
   await expect(prompt).toHaveCount(0);
@@ -633,7 +634,7 @@ test('a node can run in WSL, in a chosen distribution, without needing a host', 
   await expect(node.getByLabel('WSL distribution')).toHaveCount(0);
   await node.getByRole('button', { name: 'WSL' }).click();
   await expect(node.getByRole('button', { name: 'WSL' })).toHaveAttribute('aria-pressed', 'true');
-  await node.getByLabel('WSL distribution').selectOption('Ubuntu');
+  await pick(node.getByLabel('WSL distribution'), 'Ubuntu');
 
   // No host parameter needed: WSL is on this machine.
   await page.getByRole('button', { name: 'Create automation' }).click();
@@ -646,7 +647,7 @@ test('a node can run in WSL, in a chosen distribution, without needing a host', 
   await page.getByText('in-wsl', { exact: true }).click();
   const reopened = page.locator('.svelte-flow__node', { hasText: 'Save image' });
   await expect(reopened.getByRole('button', { name: 'WSL' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(reopened.getByLabel('WSL distribution')).toHaveValue('Ubuntu');
+  await expectChoice(reopened.getByLabel('WSL distribution'), 'Ubuntu');
 });
 
 test('a GitHub workflow step: picked from the "+" menu, filled from GitHub, run with live progress', async ({ page }) => {
@@ -800,13 +801,13 @@ test('an if node: added from the "+" menu, its "no" way wired by dragging, saved
   const ifNode = page.locator('.svelte-flow__node', { hasText: 'If — then one way or the other' });
   await expect(ifNode.getByLabel('Label')).toHaveValue('if');
   await ifNode.getByLabel('Value to check').fill('{{params.env}}');
-  await ifNode.getByRole('combobox', { name: 'Comparison' }).selectOption('notEquals');
+  await pick(ifNode.getByRole('combobox', { name: 'Comparison' }), 'notEquals');
   await ifNode.getByLabel('Compare with').fill('prod');
 
   // A variable fixed in the automation: set here, never asked for.
   await page.getByRole('button', { name: 'Add parameter' }).click();
   await page.getByLabel('Parameter 1 name').fill('env');
-  await page.getByRole('combobox', { name: 'Parameter 1 kind' }).selectOption('fixed');
+  await pick(page.getByRole('combobox', { name: 'Parameter 1 kind' }), 'fixed');
   await page.getByLabel('Parameter 1 value').fill('prod');
 
   await page.getByRole('button', { name: 'Fit View' }).click();
@@ -965,15 +966,15 @@ test('a node that runs another automation: picked from the "+" menu, its values 
   await page.getByLabel('Automation name').fill('ship');
   await page.getByRole('button', { name: 'Add parameter' }).click();
   await page.getByLabel('Parameter 1 name').fill('host');
-  await page.getByRole('combobox', { name: 'Parameter 1 kind' }).selectOption('host');
+  await pick(page.getByRole('combobox', { name: 'Parameter 1 kind' }), 'host');
 
   await page.getByRole('button', { name: 'Add a snippet to this automation' }).click();
   await page.getByRole('dialog', { name: 'Pick a snippet' }).getByRole('button', { name: /Run another automation/ }).click();
   const callNode = page.locator('.svelte-flow__node', { hasText: 'Run another automation' });
   await expect(callNode.getByLabel('Label')).toHaveValue('run');
   // Only other automations to pick from — not this one.
-  await expect(callNode.getByRole('combobox', { name: 'Automation to run' }).locator('option')).toHaveText(['Choose…', 'release']);
-  await callNode.getByRole('combobox', { name: 'Automation to run' }).selectOption('release');
+  await expect(callNode.getByRole('combobox', { name: 'Automation to run' })).toHaveText('Choose…');
+  await pick(callNode.getByRole('combobox', { name: 'Automation to run' }), 'release');
 
   // Its host is handed on from this automation's; the tag is ours to give; its fixed variable isn't asked.
   await expect(callNode.getByLabel('Value for server')).toHaveValue('{{params.host}}');
@@ -1381,13 +1382,13 @@ test('a choice parameter is set up with its options and picked from a drop-down 
 
   // Turning a freshly added parameter into the host one names it "host".
   await page.getByRole('button', { name: 'Add parameter' }).click();
-  await page.getByRole('combobox', { name: 'Parameter 1 kind' }).selectOption('host');
+  await pick(page.getByRole('combobox', { name: 'Parameter 1 kind' }), 'host');
   await expect(page.getByLabel('Parameter 1 name')).toHaveValue('host');
   await page.getByRole('button', { name: 'Remove parameter host' }).click();
 
   await page.getByRole('button', { name: 'Add parameter' }).click();
   await page.getByLabel('Parameter 1 name').fill('env');
-  await page.getByRole('combobox', { name: 'Parameter 1 kind' }).selectOption('choice');
+  await pick(page.getByRole('combobox', { name: 'Parameter 1 kind' }), 'choice');
   await page.getByLabel('Parameter 1 options').fill('dev, staging,, prod');
   await expect(page.getByLabel('Parameter 1 options')).toHaveValue('dev, staging,, prod');
   await page.getByRole('button', { name: 'Add a snippet to this automation' }).click();
@@ -1404,8 +1405,8 @@ test('a choice parameter is set up with its options and picked from a drop-down 
   await page.getByRole('button', { name: 'Run pick-env' }).click();
   const runDialog = page.getByRole('dialog', { name: 'Run automation' });
   const env = runDialog.getByRole('combobox', { name: 'env' });
-  await expect(env).toHaveValue('dev');
-  await env.selectOption('prod');
+  await expectChoice(env, 'dev');
+  await pick(env, 'prod');
   await runDialog.getByRole('button', { name: 'Run', exact: true }).click();
   const runParams = await page.evaluate(() => (window as unknown as { __runParams: unknown[] }).__runParams);
   expect(runParams).toEqual([{ env: 'prod' }]);

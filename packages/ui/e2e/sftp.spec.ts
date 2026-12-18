@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { expectChoice, pick } from './select';
 
 // SFTP dual-pane vertical (tech-gui.md §3.2). e2e runs against the static SPA with the
 // Electron preload bridge absent, so we install a `window.remoty` stub at the boundary
@@ -853,9 +854,9 @@ test('editing a text file opens Monaco, and Save writes the content back', async
 
   // The language picker starts on the filename's guess and can be switched by hand.
   const languagePicker = editorDialog.getByRole('combobox', { name: 'Language' });
-  await expect(languagePicker).toHaveValue('yaml');
-  await languagePicker.selectOption('ini');
-  await expect(languagePicker).toHaveValue('ini');
+  await expectChoice(languagePicker, 'yaml');
+  await pick(languagePicker, 'ini');
+  await expectChoice(languagePicker, 'ini');
 
   // Click the rendered text surface, not Monaco's hidden EditContext input target (it
   // has no visible box of its own) — exactly what a real user clicks, which focuses the
