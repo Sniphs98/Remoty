@@ -5,6 +5,12 @@ import type { Config } from 'tailwindcss';
 // `bg-red-500` or literal hex simply has no class — token discipline is
 // structural, not a lint afterthought. Values live once in app.css; a theme
 // switch swaps them.
+
+/** A token as a colour Tailwind can fade: an opacity step (bg-accent/15) mixes the
+ *  variable with transparent. A bare `var(--x)` can't be faded, and Tailwind would
+ *  silently drop every class that tries. */
+const token = (name: string): string => `color-mix(in srgb, var(--${name}) calc(<alpha-value> * 100%), transparent)`;
+
 export default {
   content: ['./src/**/*.{html,svelte,ts}'],
   theme: {
@@ -12,27 +18,24 @@ export default {
       transparent: 'transparent',
       current: 'currentColor',
       inherit: 'inherit',
-      bg: 'var(--bg)',
-      surface: 'var(--surface)',
-      'surface-raised': 'var(--surface-raised)',
-      'surface-inset': 'var(--surface-inset)',
-      'surface-panel': 'var(--surface-panel)',
-      'surface-well': 'var(--surface-well)',
-      fg: 'var(--text)',
-      muted: 'var(--text-muted)',
-      faint: 'var(--text-faint)',
-      // Mixed rather than plain, so an opacity step (bg-accent/15 for a selected row)
-      // works on a variable: Tailwind can't fade `var(--accent)` itself and would drop
-      // the class.
-      accent: 'color-mix(in srgb, var(--accent) calc(<alpha-value> * 100%), transparent)',
-      'accent-fg': 'var(--accent-fg)',
-      focus: 'var(--focus-ring)',
-      glass: 'var(--glass)',
-      overlay: 'var(--overlay)',
-      'status-ok': 'var(--status-ok)',
-      'status-warn': 'var(--status-warn)',
-      'status-crit': 'var(--status-crit)',
-      'status-off': 'var(--status-off)'
+      bg: token('bg'),
+      surface: token('surface'),
+      'surface-raised': token('surface-raised'),
+      'surface-inset': token('surface-inset'),
+      'surface-panel': token('surface-panel'),
+      'surface-well': token('surface-well'),
+      fg: token('text'),
+      muted: token('text-muted'),
+      faint: token('text-faint'),
+      accent: token('accent'),
+      'accent-fg': token('accent-fg'),
+      focus: token('focus-ring'),
+      glass: token('glass'),
+      overlay: token('overlay'),
+      'status-ok': token('status-ok'),
+      'status-warn': token('status-warn'),
+      'status-crit': token('status-crit'),
+      'status-off': token('status-off')
     },
     extend: {
       fontFamily: {
