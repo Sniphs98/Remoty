@@ -75,6 +75,9 @@ export const commands = {
   async sftpList(sessionId: number, path: string): Promise<Result<null, CommandError>> {
     return call('sftp_list', sessionId, path);
   },
+  async sftpListEntries(sessionId: number, path: string): Promise<Result<FileEntryDto[], CommandError>> {
+    return call('sftp_list_entries', sessionId, path);
+  },
   async sftpUpload(sessionId: number, local: string, remote: string, opId?: number): Promise<Result<null, CommandError>> {
     return call('sftp_upload', sessionId, local, remote, opId);
   },
@@ -95,6 +98,33 @@ export const commands = {
   },
   async sftpDelete(sessionId: number, path: string, opId?: number): Promise<Result<null, CommandError>> {
     return call('sftp_delete', sessionId, path, opId);
+  },
+  async sftpCancel(sessionId: number, opIds: number[]): Promise<Result<null, CommandError>> {
+    return call('sftp_cancel', sessionId, opIds);
+  },
+  async sftpCreateFile(sessionId: number, path: string, opId?: number): Promise<Result<null, CommandError>> {
+    return call('sftp_create_file', sessionId, path, opId);
+  },
+  async sftpChmod(sessionId: number, path: string, mode: number, opId?: number): Promise<Result<null, CommandError>> {
+    return call('sftp_chmod', sessionId, path, mode, opId);
+  },
+  async sftpCompress(sessionId: number, dir: string, names: string[], archive: string, opId?: number): Promise<Result<null, CommandError>> {
+    return call('sftp_compress', sessionId, dir, names, archive, opId);
+  },
+  async sftpExtract(sessionId: number, archive: string, dest: string, opId?: number): Promise<Result<null, CommandError>> {
+    return call('sftp_extract', sessionId, archive, dest, opId);
+  },
+  async localMkdir(path: string): Promise<Result<null, CommandError>> {
+    return call('local_mkdir', path);
+  },
+  async localCreateFile(path: string): Promise<Result<null, CommandError>> {
+    return call('local_create_file', path);
+  },
+  async localRename(from: string, to: string): Promise<Result<null, CommandError>> {
+    return call('local_rename', from, to);
+  },
+  async localTrash(path: string): Promise<Result<null, CommandError>> {
+    return call('local_trash', path);
   },
   async sftpPreview(sessionId: number, path: string): Promise<Result<null, CommandError>> {
     return call('sftp_preview', sessionId, path);
@@ -557,7 +587,8 @@ export type ConnectionStatusDto =
 /** A background error surfaced to the user. */
 export type Error = { message: string };
 /** A file or directory in an SFTP panel listing. */
-export type FileEntryDto = { name: string; path: string; size: number; isDir: boolean };
+/** `mtime`: ms since the epoch; `mode`: permission bits; `owner`: user name (remote only). */
+export type FileEntryDto = { name: string; path: string; size: number; isDir: boolean; mtime?: number; mode?: number; owner?: string };
 /** Preview bytes for a remote file. Stamped with `sessionId`. */
 export type FilePreview = { sessionId: number; path: string; content: string };
 /** A graph of Snippets wired together with dependency edges, plus the parameters
@@ -922,13 +953,16 @@ export type SftpDirListed = { sessionId: number; path: string; entries: FileEntr
 export type SftpDisconnected = { sessionId: number; reason: string };
 /** A mutating SFTP op (upload/download/mkdir/rename/delete) finished. */
 /** `denied`: the server refused for lack of rights — the SFTP tab offers sudo. */
-export type SftpOpDone = { sessionId: number; opId?: number; ok: boolean; error?: string | null; denied?: boolean };
+/** `canceled`: a transfer stopped on request (`sftp_cancel`), not a failure. */
+export type SftpOpDone = { sessionId: number; opId?: number; ok: boolean; error?: string | null; denied?: boolean; canceled?: boolean };
 /** One SFTP action to run again as root (`sftp_sudo`). */
 export type SudoOpDto =
   | { kind: 'rename'; from: string; to: string }
   | { kind: 'copy'; from: string; to: string }
   | { kind: 'delete'; path: string }
   | { kind: 'mkdir'; path: string }
+  | { kind: 'createFile'; path: string }
+  | { kind: 'chmod'; path: string; mode: number }
   | { kind: 'upload'; local: string; remote: string }
   | { kind: 'write'; path: string; content: string };
 /** How a sudo retry went: `password` (one is needed), `badPassword`, `notAllowed`

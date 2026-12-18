@@ -44,8 +44,19 @@ async function boot(
       // A pending transfer holds until the test fires its op-done, so the progress bar
       // is observable mid-flight.
       const completions: Array<() => void> = [];
+      // `sftp_cancel` ends a still-pending transfer as canceled instead.
+      const cancelers: Record<number, () => void> = {};
+      function hold(sessionId: number, opId: number, complete: () => void): void {
+        completions.push(complete);
+        cancelers[opId] = () => {
+          const at = completions.indexOf(complete);
+          if (at === -1) return;
+          completions.splice(at, 1);
+          fire('sftp-op-done', { sessionId, opId, ok: false, error: 'Canceled', canceled: true });
+        };
+      }
 
-      type Entry = { name: string; path: string; size: number; isDir: boolean };
+      type Entry = { name: string; path: string; size: number; isDir: boolean; mode?: number };
       const local: Record<string, Entry[]> = {
         '/home/user': [
           { name: 'notes.txt', path: '/home/user/notes.txt', size: 24, isDir: false },
@@ -60,7 +71,10 @@ async function boot(
           { name: 'app.log', path: '/app.log', size: 12, isDir: false },
           { name: 'photo.png', path: '/photo.png', size: 2048, isDir: false }
         ],
-        '/var/www': [{ name: 'index.html', path: '/var/www/index.html', size: 10, isDir: false }]
+        '/var/www': [
+          { name: 'index.html', path: '/var/www/index.html', size: 10, isDir: false },
+          { name: '.htaccess', path: '/var/www/.htaccess', size: 3, isDir: false }
+        ]
       };
       const remoteContents: Record<string, string> = { '/config.yml': 'key: value\n' };
       // An opt-in huge directory, for the windowed-listing test.
@@ -123,12 +137,16 @@ async function boot(
               );
               return Promise.resolve(null);
             }
+            case 'sftp_list_entries': {
+              const [, path] = args as [number, string];
+              return Promise.resolve(remote[path] ?? []);
+            }
             case 'sftp_upload': {
               const [sessionId, src, dest, opId] = args as [number, string, string, number];
               sftpCalls.push(`upload ${src}`);
               const tid = ++nextTransfer;
               setTimeout(() => fire('transfer-progress', { sessionId, transferId: tid, opId, done: 4, total: 8 }), 0);
-              completions.push(() => {
+              hold(sessionId, opId, () => {
                 addFile(remote, parentOf(dest), baseName(dest));
                 fire('sftp-op-done', { sessionId, opId, ok: true });
               });
@@ -139,7 +157,7 @@ async function boot(
               sftpCalls.push(`download ${src}`);
               const tid = ++nextTransfer;
               setTimeout(() => fire('transfer-progress', { sessionId, transferId: tid, opId, done: 2, total: 8 }), 0);
-              completions.push(() => {
+              hold(sessionId, opId, () => {
                 addFile(local, parentOf(dest), baseName(dest));
                 fire('sftp-op-done', { sessionId, opId, ok: true });
               });
@@ -150,11 +168,75 @@ async function boot(
               sftpCalls.push(`download-dir ${src}`);
               const tid = ++nextTransfer;
               setTimeout(() => fire('transfer-progress', { sessionId, transferId: tid, opId, done: 3, total: 18 }), 0);
-              completions.push(() => {
+              hold(sessionId, opId, () => {
                 const list = (local[parentOf(dest)] ||= []);
                 if (!list.some((e) => e.path === dest)) list.push({ name: baseName(dest), path: dest, size: 0, isDir: true });
                 fire('sftp-op-done', { sessionId, opId, ok: true });
               });
+              return Promise.resolve(null);
+            }
+            case 'sftp_cancel': {
+              const [, opIds] = args as [number, number[]];
+              sftpCalls.push(`cancel ${opIds.length}`);
+              for (const opId of opIds) setTimeout(() => cancelers[opId]?.(), 0);
+              return Promise.resolve(null);
+            }
+            case 'sftp_create_file': {
+              const [sessionId, path, opId] = args as [number, string, number];
+              sftpCalls.push(`mkfile ${path}`);
+              addFile(remote, parentOf(path), baseName(path));
+              setTimeout(() => fire('sftp-op-done', { sessionId, opId, ok: true }), 0);
+              return Promise.resolve(null);
+            }
+            case 'sftp_chmod': {
+              const [sessionId, path, mode, opId] = args as [number, string, number, number];
+              sftpCalls.push(`chmod ${path} ${mode.toString(8)}`);
+              const e = (remote[parentOf(path)] ?? []).find((x) => x.path === path);
+              if (e) e.mode = mode;
+              setTimeout(() => fire('sftp-op-done', { sessionId, opId, ok: true }), 0);
+              return Promise.resolve(null);
+            }
+            case 'sftp_compress': {
+              const [sessionId, dir, names, archive, opId] = args as [number, string, string[], string, number];
+              sftpCalls.push(`compress ${dir} ${names.join(',')} ${archive}`);
+              addFile(remote, parentOf(archive), baseName(archive));
+              setTimeout(() => fire('sftp-op-done', { sessionId, opId, ok: true }), 0);
+              return Promise.resolve(null);
+            }
+            case 'sftp_extract': {
+              const [sessionId, archive, dest, opId] = args as [number, string, string, number];
+              sftpCalls.push(`extract ${archive} ${dest}`);
+              (remote[parentOf(dest)] ||= []).push({ name: baseName(dest), path: dest, size: 0, isDir: true });
+              setTimeout(() => fire('sftp-op-done', { sessionId, opId, ok: true }), 0);
+              return Promise.resolve(null);
+            }
+            case 'local_mkdir': {
+              const [path] = args as [string];
+              sftpCalls.push(`local-mkdir ${path}`);
+              (local[parentOf(path)] ||= []).push({ name: baseName(path), path, size: 0, isDir: true });
+              return Promise.resolve(null);
+            }
+            case 'local_create_file': {
+              const [path] = args as [string];
+              sftpCalls.push(`local-mkfile ${path}`);
+              addFile(local, parentOf(path), baseName(path));
+              return Promise.resolve(null);
+            }
+            case 'local_rename': {
+              const [from, to] = args as [string, string];
+              sftpCalls.push(`local-rename ${from} ${to}`);
+              // Into another folder too: the entry leaves its folder for the target's.
+              const e = (local[parentOf(from)] ?? []).find((x) => x.path === from);
+              if (e) {
+                local[parentOf(from)] = local[parentOf(from)].filter((x) => x !== e);
+                (local[parentOf(to)] ||= []).push({ ...e, path: to, name: baseName(to) });
+              }
+              return Promise.resolve(null);
+            }
+            case 'local_trash': {
+              const [path] = args as [string];
+              sftpCalls.push(`local-trash ${path}`);
+              local[parentOf(path)] = (local[parentOf(path)] ?? []).filter((x) => x.path !== path);
               return Promise.resolve(null);
             }
             case 'sftp_delete': {
@@ -325,7 +407,7 @@ test('round-trip: upload a local file to the remote, then download a remote file
   await expect(remotePane.getByText('config.yml')).toBeVisible();
 
   // Upload: mark the local file, click Upload — the live progress bar shows mid-flight.
-  await localPane.getByRole('checkbox', { name: 'Mark notes.txt' }).click();
+  await localPane.getByTitle('notes.txt', { exact: true }).click({ modifiers: ['Control'] });
   await page.getByRole('button', { name: 'Upload' }).click();
   await expect(page.getByLabel('transfer progress')).toBeVisible();
 
@@ -335,7 +417,7 @@ test('round-trip: upload a local file to the remote, then download a remote file
   await expect(page.getByLabel('transfer progress')).toHaveCount(0);
 
   // Download: mark a remote file, click Download, complete — the local pane re-lists it.
-  await remotePane.getByRole('checkbox', { name: 'Mark config.yml' }).click();
+  await remotePane.getByTitle('config.yml', { exact: true }).click({ modifiers: ['Control'] });
   await page.getByRole('button', { name: 'Download' }).click();
   await expect(page.getByLabel('transfer progress')).toBeVisible();
   await page.evaluate(() => (window as unknown as { __completeTransfer: () => void }).__completeTransfer());
@@ -351,8 +433,8 @@ test('a whole folder downloads as one transfer, from the button or the right-cli
   await expect(remotePane.getByText('config.yml')).toBeVisible();
 
   // Marked folder + file: Download takes both, the folder as one op.
-  await remotePane.getByRole('checkbox', { name: 'Mark var' }).click();
-  await remotePane.getByRole('checkbox', { name: 'Mark config.yml' }).click();
+  await remotePane.getByTitle('var', { exact: true }).click({ modifiers: ['Control'] });
+  await remotePane.getByTitle('config.yml', { exact: true }).click({ modifiers: ['Control'] });
   await page.getByRole('button', { name: 'Download' }).click();
   await expect.poll(async () => (await calls()).sort()).toEqual(['download /config.yml', 'download-dir /var']);
   await expect(page.getByLabel('transfer progress')).toBeVisible();
@@ -364,11 +446,160 @@ test('a whole folder downloads as one transfer, from the button or the right-cli
   await expect(localPane.getByTitle('var', { exact: true })).toBeVisible();
 
   // The context menu offers it on a folder alone, too.
-  await remotePane.getByRole('checkbox', { name: 'Mark config.yml' }).click();
+  await remotePane.getByTitle('config.yml', { exact: true }).click({ modifiers: ['Control'] });
   await remotePane.getByTitle('var', { exact: true }).click({ button: 'right' });
   await page.getByRole('menu').getByRole('menuitem', { name: 'Download', exact: true }).click();
-  await expect.poll(calls).toContain('download-dir /var');
+  // It is on this computer now, so the download asks before merging into it.
+  await expect(page.getByRole('dialog').getByText('“var” is already there')).toBeVisible();
+  await page.getByRole('button', { name: 'Overwrite' }).click();
   await expect.poll(async () => (await calls()).filter((c) => c === 'download-dir /var').length).toBe(2);
+});
+
+test.describe('more file actions', () => {
+  const calls = (page: Page) => page.evaluate(() => (window as unknown as { __sftpCalls: string[] }).__sftpCalls.slice());
+  const complete = (page: Page) => page.evaluate(() => (window as unknown as { __completeTransfer: () => void }).__completeTransfer());
+  async function open(page: Page, webOneDefaultPath?: string) {
+    await boot(page, { webOneDefaultPath });
+    await page.getByTitle('files on web-1').click();
+    const localPane = page.getByRole('region', { name: 'Local' });
+    const remotePane = page.getByRole('region', { name: 'web-1', exact: true });
+    await expect(remotePane.getByText(webOneDefaultPath ? 'index.html' : 'config.yml')).toBeVisible();
+    await expect(localPane.getByText('notes.txt')).toBeVisible();
+    return { localPane, remotePane, menu: page.getByRole('menu') };
+  }
+
+  test('a local folder uploads like a file', async ({ page }) => {
+    const { localPane } = await open(page);
+    await localPane.getByTitle('work', { exact: true }).click({ modifiers: ['Control'] });
+    await page.getByRole('button', { name: 'Upload', exact: true }).click();
+    await expect.poll(() => calls(page)).toEqual(['upload /home/user/work']);
+  });
+
+  test('Cancel stops the transfers, and that is no error', async ({ page }) => {
+    const { remotePane } = await open(page);
+    await remotePane.getByTitle('config.yml', { exact: true }).click({ modifiers: ['Control'] });
+    await remotePane.getByTitle('app.log', { exact: true }).click({ modifiers: ['Control'] });
+    await page.getByRole('button', { name: 'Download', exact: true }).click();
+    const progress = page.getByLabel('transfer progress');
+    await expect(progress).toBeVisible();
+    await progress.getByRole('button', { name: 'Cancel' }).click();
+    await expect(progress).toHaveCount(0);
+    await expect.poll(() => calls(page)).toContain('cancel 2');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+
+  test('a transfer onto something already there asks: cancel, skip, or overwrite', async ({ page }) => {
+    const { localPane, remotePane } = await open(page);
+    await remotePane.getByTitle('config.yml').click();
+    await page.getByRole('button', { name: 'Download', exact: true }).click();
+    await complete(page);
+    await expect(localPane.getByText('config.yml')).toBeVisible();
+
+    await remotePane.getByTitle('config.yml').click();
+    await remotePane.getByTitle('app.log').click({ modifiers: ['Control'] });
+    await page.getByRole('button', { name: 'Download', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText('“config.yml” is already there')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Skip existing' }).click();
+    await expect.poll(() => calls(page)).toEqual(['download /config.yml', 'download /app.log']);
+
+    await complete(page);
+    await remotePane.getByTitle('config.yml').click();
+    await page.getByRole('button', { name: 'Download', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('button', { name: 'Download', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Overwrite' }).click();
+    await expect.poll(() => calls(page)).toEqual(['download /config.yml', 'download /app.log', 'download /config.yml']);
+  });
+
+  test('the list filters by name, hides dot files, and sorts by a column', async ({ page }) => {
+    const { remotePane } = await open(page);
+    await remotePane.getByRole('searchbox', { name: 'Filter web-1' }).fill('LOG');
+    await expect(remotePane.getByText('app.log')).toBeVisible();
+    await expect(remotePane.getByText('config.yml')).toHaveCount(0);
+    await remotePane.getByRole('searchbox', { name: 'Filter web-1' }).fill('');
+
+    const rows = remotePane.locator('li button[aria-pressed]');
+    await remotePane.getByRole('button', { name: 'Sort by Size' }).click();
+    await expect(rows.first()).toHaveAttribute('title', 'var');
+    await expect(rows.nth(1)).toHaveAttribute('title', 'app.log');
+    await remotePane.getByRole('button', { name: 'Sort by Size' }).click();
+    await expect(rows.nth(1)).toHaveAttribute('title', 'photo.png');
+
+  });
+
+  test('dot files can be hidden', async ({ page }) => {
+    const { remotePane } = await open(page, '/var/www');
+    await expect(remotePane.getByText('.htaccess')).toBeVisible();
+    await remotePane.getByRole('button', { name: 'Show hidden files' }).click();
+    await expect(remotePane.getByText('.htaccess')).toHaveCount(0);
+    await expect(remotePane.getByText('index.html')).toBeVisible();
+  });
+
+  test('permissions are set from the dialog, ticked or typed', async ({ page }) => {
+    const { remotePane, menu } = await open(page);
+    await remotePane.getByTitle('app.log').click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'Permissions…' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('textbox', { name: 'Octal mode' }).fill('750');
+    await expect(dialog.getByRole('checkbox', { name: 'Group write' })).not.toBeChecked();
+    await expect(dialog.getByRole('checkbox', { name: 'Owner execute' })).toBeChecked();
+    await dialog.getByRole('checkbox', { name: 'Others read' }).check();
+    await expect(dialog.getByRole('textbox', { name: 'Octal mode' })).toHaveValue('754');
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect.poll(() => calls(page)).toEqual(['chmod /app.log 754']);
+  });
+
+  test('new files and folders, rename and trash on this computer; a new file on the server', async ({ page }) => {
+    const { localPane, remotePane, menu } = await open(page);
+    await localPane.getByRole('button', { name: 'New local folder' }).click();
+    await page.getByRole('textbox', { name: 'Folder name' }).fill('docs');
+    await page.getByRole('button', { name: 'Create' }).click();
+    await expect(localPane.getByText('docs')).toBeVisible();
+
+    await localPane.getByTitle('notes.txt').click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'Rename' }).click();
+    await page.getByRole('textbox', { name: 'New name' }).fill('todo.txt');
+    await page.getByRole('dialog').getByRole('button', { name: 'Rename', exact: true }).click();
+    await expect(localPane.getByText('todo.txt')).toBeVisible();
+
+    await localPane.getByTitle('todo.txt').click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'Move to the trash' }).click();
+    await expect(localPane.getByText('todo.txt')).toHaveCount(0);
+
+    await remotePane.getByTitle('config.yml').click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'New file' }).click();
+    await page.getByRole('textbox', { name: 'File name' }).fill('README');
+    await page.getByRole('button', { name: 'Create' }).click();
+    await expect(remotePane.getByText('README')).toBeVisible();
+
+    expect(await calls(page)).toEqual([
+      'local-mkdir /home/user/docs',
+      'local-rename /home/user/notes.txt /home/user/todo.txt',
+      'local-trash /home/user/todo.txt',
+      'mkfile /README'
+    ]);
+  });
+
+  test('compress on the server, then extract next to it without overwriting', async ({ page }) => {
+    const { remotePane, menu } = await open(page);
+    await remotePane.getByTitle('var', { exact: true }).click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'Compress…' }).click();
+    await expect(page.getByRole('textbox', { name: 'Archive name' })).toHaveValue('var.tar.gz');
+    await page.getByRole('button', { name: 'Compress', exact: true }).click();
+    await expect(remotePane.getByText('var.tar.gz')).toBeVisible();
+
+    await remotePane.getByTitle('var.tar.gz').click({ button: 'right' });
+    await menu.getByRole('menuitem', { name: 'Extract here' }).click();
+    await expect.poll(() => calls(page)).toEqual(['compress / var /var.tar.gz', 'extract /var.tar.gz /var 2']);
+  });
+
+  test('deleting a folder says its contents go too', async ({ page }) => {
+    const { remotePane } = await open(page);
+    await remotePane.getByTitle('var', { exact: true }).click({ modifiers: ['Control'] });
+    await page.getByRole('button', { name: 'Delete marked entries' }).click();
+    await expect(page.getByRole('dialog')).toContainText('folders with everything in them');
+  });
 });
 
 test('an inactive tab’s modal never overlays another entity (§2 exactly-one-active)', async ({
@@ -384,7 +615,7 @@ test('an inactive tab’s modal never overlays another entity (§2 exactly-one-a
 
   // Open db-1's New-folder modal. The modal scrim traps the sidebar, so the ⌘K
   // navigator is the reachable way to switch entity while a modal is open.
-  await page.getByRole('button', { name: 'Folder' }).click();
+  await page.getByRole('button', { name: 'Folder', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'New folder' })).toBeVisible();
   await page.keyboard.press('Control+k');
   const palette = page.getByRole('dialog', { name: 'Command palette' });
@@ -415,36 +646,61 @@ test('click selects a single entry; shift-click ranges; ctrl-click toggles withi
   await page.getByTitle('files on web-1').click();
   const remotePane = page.getByRole('region', { name: 'web-1', exact: true });
   await expect(remotePane.getByText('app.log')).toBeVisible();
-  const mark = (name: string) => remotePane.getByRole('checkbox', { name: `Mark ${name}` });
+  const mark = (name: string) => remotePane.getByTitle(name, { exact: true });
 
   // A plain click selects just that entry.
-  await remotePane.getByTitle('config.yml').click();
-  await expect(mark('config.yml')).toHaveAttribute('aria-checked', 'true');
-  await expect(mark('var')).toHaveAttribute('aria-checked', 'false');
-  await expect(mark('app.log')).toHaveAttribute('aria-checked', 'false');
+  await remotePane.getByTitle('app.log').click();
+  await expect(mark('app.log')).toHaveAttribute('aria-pressed', 'true');
+  await expect(mark('config.yml')).toHaveAttribute('aria-pressed', 'false');
+  await expect(mark('photo.png')).toHaveAttribute('aria-pressed', 'false');
 
-  // Shift-clicking the last entry selects the whole run in between too, not just the
-  // two ends — config.yml, var, app.log are contiguous in the listing.
-  await remotePane.getByTitle('app.log').click({ modifiers: ['Shift'] });
-  await expect(mark('config.yml')).toHaveAttribute('aria-checked', 'true');
-  await expect(mark('var')).toHaveAttribute('aria-checked', 'true');
-  await expect(mark('app.log')).toHaveAttribute('aria-checked', 'true');
+  // Shift-clicking another entry selects the whole run in between too, not just the two
+  // ends — in the order shown (folders first, then app.log, config.yml, photo.png), so
+  // the folder above the run stays out of it.
+  await remotePane.getByTitle('photo.png').click({ modifiers: ['Shift'] });
+  await expect(mark('app.log')).toHaveAttribute('aria-pressed', 'true');
+  await expect(mark('config.yml')).toHaveAttribute('aria-pressed', 'true');
+  await expect(mark('photo.png')).toHaveAttribute('aria-pressed', 'true');
+  await expect(mark('var')).toHaveAttribute('aria-pressed', 'false');
 
   // Ctrl-click removes just that one entry from the selection, leaving the rest marked.
-  await remotePane.getByTitle('var').click({ modifiers: ['Control'] });
-  await expect(mark('config.yml')).toHaveAttribute('aria-checked', 'true');
-  await expect(mark('var')).toHaveAttribute('aria-checked', 'false');
-  await expect(mark('app.log')).toHaveAttribute('aria-checked', 'true');
+  await remotePane.getByTitle('config.yml').click({ modifiers: ['Control'] });
+  await expect(mark('app.log')).toHaveAttribute('aria-pressed', 'true');
+  await expect(mark('config.yml')).toHaveAttribute('aria-pressed', 'false');
+  await expect(mark('photo.png')).toHaveAttribute('aria-pressed', 'true');
 
   // A later plain click elsewhere replaces the whole selection again. A directory would
   // navigate on a plain click instead (tested separately), so this uses a file.
   await remotePane.getByTitle('config.yml').click();
-  await expect(mark('config.yml')).toHaveAttribute('aria-checked', 'true');
-  await expect(mark('var')).toHaveAttribute('aria-checked', 'false');
-  await expect(mark('app.log')).toHaveAttribute('aria-checked', 'false');
+  await expect(mark('config.yml')).toHaveAttribute('aria-pressed', 'true');
+  await expect(mark('app.log')).toHaveAttribute('aria-pressed', 'false');
+  await expect(mark('photo.png')).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('a single click navigates into a folder; on a file it only selects', async ({ page }) => {
+test('there are no checkboxes; Ctrl+A marks every entry shown', async ({ page }) => {
+  await boot(page);
+  await page.getByTitle('files on web-1').click();
+  const remotePane = page.getByRole('region', { name: 'web-1', exact: true });
+  await expect(remotePane.getByText('app.log')).toBeVisible();
+  await expect(remotePane.getByRole('checkbox')).toHaveCount(0);
+
+  await remotePane.getByTitle('app.log', { exact: true }).click();
+  await page.keyboard.press('Control+a');
+  for (const name of ['var', 'app.log', 'config.yml', 'photo.png']) {
+    await expect(remotePane.getByTitle(name, { exact: true })).toHaveAttribute('aria-pressed', 'true');
+  }
+  // In the filter field, Ctrl+A selects its text instead.
+  const filter = remotePane.getByRole('searchbox', { name: 'Filter web-1' });
+  await filter.fill('log');
+  await remotePane.getByTitle('app.log', { exact: true }).click();
+  await filter.focus();
+  await page.keyboard.press('Control+a');
+  await expect(remotePane.getByTitle('app.log', { exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Delete');
+  await expect(filter).toHaveValue('');
+});
+
+test('a click selects a file or a folder; a double-click goes into the folder', async ({ page }) => {
   await boot(page);
   await page.getByTitle('files on web-1').click();
   const remotePane = page.getByRole('region', { name: 'web-1', exact: true });
@@ -452,15 +708,20 @@ test('a single click navigates into a folder; on a file it only selects', async 
 
   // A file click selects it — it must not navigate or open anything.
   await remotePane.getByTitle('config.yml').click();
-  await expect(remotePane.getByRole('checkbox', { name: 'Mark config.yml' })).toHaveAttribute(
-    'aria-checked',
+  await expect(remotePane.getByTitle('config.yml', { exact: true })).toHaveAttribute('aria-pressed',
     'true'
   );
   await expect(remotePane.getByText('var')).toBeVisible();
 
-  // A folder click navigates straight in — no double-click needed.
+  // A folder click selects it too, as in a file manager — it stays where it is.
   await remotePane.getByTitle('var').click();
-  await expect(remotePane.getByText('..')).toBeVisible();
+  await expect(remotePane.getByTitle('var', { exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(remotePane.getByTitle('config.yml', { exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await expect(remotePane.getByText('config.yml')).toBeVisible();
+
+  // A double-click goes in.
+  await remotePane.getByTitle('var').dblclick();
+  await expect(remotePane.getByText('Empty directory')).toBeVisible();
   await expect(remotePane.getByText('config.yml')).toHaveCount(0);
 });
 
@@ -658,7 +919,7 @@ test('navigating the remote pane while the terminal is open does not restart the
 
   // Navigate the remote pane to a different directory while the drawer is open.
   await remotePane.getByText('var', { exact: true }).dblclick();
-  await expect(remotePane.getByText('..', { exact: true })).toBeVisible();
+  await expect(remotePane.getByText('Empty directory')).toBeVisible();
 
   // The drawer stayed mounted (one xterm instance, no remount) and never sent a second cd.
   await expect(page.locator('.xterm')).toHaveCount(1);
@@ -779,7 +1040,7 @@ test('a huge directory renders only the rows in view, and scrolls through all of
   await boot(page, { varFiles: 5000 });
   await page.getByTitle('files on web-1').click();
   const remotePane = page.getByRole('region', { name: 'web-1', exact: true });
-  await remotePane.getByTitle('var').click();
+  await remotePane.getByTitle('var').dblclick();
   await expect(remotePane.getByText('file-00000.txt')).toBeVisible();
 
   // Windowed: a screenful plus overscan is mounted, not all 5000 rows.
@@ -793,7 +1054,7 @@ test('a huge directory renders only the rows in view, and scrolls through all of
 
   // A row far down behaves like any other: clicking selects it.
   await remotePane.getByTitle('file-04999.txt').click();
-  await expect(remotePane.getByRole('checkbox', { name: 'Mark file-04999.txt' })).toHaveAttribute('aria-checked', 'true');
+  await expect(remotePane.getByTitle('file-04999.txt', { exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
 type SftpTestWindow = { __completeTransfer: (which?: 'newest') => void; __sftpCalls: string[] };
@@ -809,7 +1070,7 @@ test('a batch of downloads runs side by side and settles correctly in any finish
   await expect(remotePane.getByText('config.yml')).toBeVisible();
 
   for (const name of ['config.yml', 'app.log', 'photo.png']) {
-    await remotePane.getByRole('checkbox', { name: `Mark ${name}` }).click();
+    await remotePane.getByTitle(name, { exact: true }).click({ modifiers: ['Control'] });
   }
   await page.getByRole('button', { name: 'Download' }).click();
 
@@ -838,7 +1099,7 @@ test('a second action waits until the batch before it has finished', async ({ pa
   await expect(remotePane.getByText('app.log')).toBeVisible();
 
   // Batch 1: a download that holds until completed.
-  await remotePane.getByRole('checkbox', { name: 'Mark config.yml' }).click();
+  await remotePane.getByTitle('config.yml', { exact: true }).click({ modifiers: ['Control'] });
   await page.getByRole('button', { name: 'Download' }).click();
   await expect(page.getByLabel('transfer progress')).toBeVisible();
 
@@ -865,7 +1126,7 @@ test.describe('favorite folders', () => {
 
   // Opens ~/work, stars it, and names it "Work" (right-click on it in the path bar → Edit…).
   async function starWork(page: Page, makeDefault = false): Promise<void> {
-    await page.getByRole('region', { name: 'Local file list' }).getByRole('button', { name: 'work', exact: true }).click();
+    await page.getByRole('region', { name: 'Local file list' }).getByRole('button', { name: 'work', exact: true }).dblclick();
     await expect(localPane(page).getByText('plan.md')).toBeVisible();
     await localPane(page).getByRole('button', { name: 'Add to favorites' }).click();
     await expect(localPane(page).getByRole('button', { name: 'Remove from favorites' })).toBeVisible();
@@ -886,7 +1147,7 @@ test.describe('favorite folders', () => {
     await expect(localPane(page).getByText('notes.txt')).toBeVisible();
     await starWork(page);
 
-    await page.getByRole('region', { name: 'Local file list' }).getByRole('button', { name: '..' }).click();
+    await localPane(page).getByRole('button', { name: 'Up to /home/user', exact: true }).click();
     await expect(localPane(page).getByText('notes.txt')).toBeVisible();
     await expect(localPane(page).getByRole('button', { name: 'Add to favorites' })).toBeVisible();
     await localPane(page).getByTestId('pane-path').click();
@@ -1001,6 +1262,191 @@ test.describe('the path bar', () => {
   });
 });
 
+test.describe('back, forward and up', () => {
+  const localPane = (page: Page) => page.getByRole('region', { name: 'Local', exact: true });
+  const localList = (page: Page) => page.getByRole('region', { name: 'Local file list' });
+  const back = (page: Page) => localPane(page).getByRole('button', { name: 'Back', exact: true });
+  const fwd = (page: Page) => localPane(page).getByRole('button', { name: 'Forward', exact: true });
+  const up = (page: Page) => localPane(page).getByRole('button', { name: /^Up( to |$)/ });
+
+  async function open(page: Page): Promise<void> {
+    await boot(page);
+    await page.getByTitle('files on web-1').click();
+    await expect(localList(page).getByText('notes.txt')).toBeVisible();
+  }
+
+  test('there is no ".." row; Up goes to the folder above and selects the one left', async ({ page }) => {
+    await open(page);
+    await expect(localList(page).getByText('..', { exact: true })).toHaveCount(0);
+    await localList(page).getByRole('button', { name: 'work', exact: true }).dblclick();
+    await expect(localList(page).getByText('plan.md')).toBeVisible();
+    await expect(localList(page).getByText('..', { exact: true })).toHaveCount(0);
+
+    await expect(up(page)).toHaveAccessibleName('Up to /home/user');
+    await up(page).click();
+    await expect(localList(page).getByText('notes.txt')).toBeVisible();
+    await expect(localList(page).getByTitle('work', { exact: true })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('Back and Forward go through the folders visited, as in a browser', async ({ page }) => {
+    await open(page);
+    await expect(back(page)).toBeDisabled();
+    await expect(fwd(page)).toBeDisabled();
+
+    await localList(page).getByRole('button', { name: 'work', exact: true }).dblclick();
+    await expect(localList(page).getByText('plan.md')).toBeVisible();
+    await back(page).click();
+    await expect(localList(page).getByText('notes.txt')).toBeVisible();
+    await expect(back(page)).toBeDisabled();
+    await expect(fwd(page)).toBeEnabled();
+
+    await fwd(page).click();
+    await expect(localList(page).getByText('plan.md')).toBeVisible();
+    await expect(fwd(page)).toBeDisabled();
+  });
+
+  test('the Explorer keys work: Alt+Left, Alt+Right, Alt+Up, Backspace', async ({ page }) => {
+    await open(page);
+    await localList(page).getByRole('button', { name: 'work', exact: true }).dblclick();
+    await expect(localList(page).getByText('plan.md')).toBeVisible();
+    await localList(page).getByRole('button', { name: 'plan.md' }).click();
+
+    await page.keyboard.press('Alt+ArrowLeft');
+    await expect(localList(page).getByText('notes.txt')).toBeVisible();
+    await localList(page).getByRole('button', { name: 'notes.txt' }).click();
+    await page.keyboard.press('Alt+ArrowRight');
+    await expect(localList(page).getByText('plan.md')).toBeVisible();
+    await localList(page).getByRole('button', { name: 'plan.md' }).click();
+    await page.keyboard.press('Backspace');
+    await expect(localList(page).getByText('notes.txt')).toBeVisible();
+    await localList(page).getByRole('button', { name: 'notes.txt' }).click();
+    await page.keyboard.press('Alt+ArrowUp');
+    await expect(up(page)).toHaveAccessibleName('Up to /');
+  });
+
+  test('Backspace in the filter field deletes text, it does not go back', async ({ page }) => {
+    await open(page);
+    await localList(page).getByRole('button', { name: 'work', exact: true }).dblclick();
+    await expect(localList(page).getByText('plan.md')).toBeVisible();
+    const filter = localPane(page).getByRole('searchbox', { name: 'Filter Local' });
+    await filter.fill('pl');
+    await filter.press('Backspace');
+    await expect(filter).toHaveValue('p');
+    await expect(localList(page).getByText('plan.md')).toBeVisible();
+  });
+
+  test('a file dragged onto Up moves into the folder above', async ({ page }) => {
+    await open(page);
+    await localList(page).getByRole('button', { name: 'work', exact: true }).dblclick();
+    await localList(page).getByRole('button', { name: 'plan.md' }).hover();
+    await page.mouse.down();
+    await up(page).hover();
+    await up(page).hover({ position: { x: 4, y: 4 } });
+    await expect(localList(page).getByTestId('drop-label')).toHaveText('Move plan.md into user');
+    await page.mouse.up();
+    expect(await page.evaluate(() => (window as unknown as { __sftpCalls: string[] }).__sftpCalls)).toContain(
+      'local-rename /home/user/work/plan.md /home/user/plan.md'
+    );
+  });
+});
+
+test.describe('drag and drop', () => {
+  const localList = (page: Page) => page.getByRole('region', { name: 'Local file list' });
+  const remoteList = (page: Page) => page.getByRole('region', { name: 'web-1 file list' });
+  const calls = (page: Page) => page.evaluate(() => (window as unknown as { __sftpCalls: string[] }).__sftpCalls);
+  const complete = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __completeTransfer: () => void }).__completeTransfer());
+
+  async function open(page: Page): Promise<void> {
+    await boot(page);
+    await page.getByTitle('files on web-1').click();
+    await expect(localList(page).getByText('notes.txt')).toBeVisible();
+    await expect(remoteList(page).getByText('config.yml')).toBeVisible();
+  }
+
+  test('a local file dragged onto the server pane uploads, and says so while over it', async ({ page }) => {
+    await open(page);
+    await localList(page).getByRole('button', { name: 'notes.txt' }).hover();
+    await page.mouse.down();
+    await remoteList(page).getByRole('button', { name: 'app.log' }).hover();
+    await remoteList(page).getByRole('button', { name: 'app.log' }).hover({ position: { x: 20, y: 5 } });
+    await expect(remoteList(page).getByTestId('drop-label')).toHaveText('Upload notes.txt to /');
+    await expect(remoteList(page)).toHaveAttribute('data-drop-target', 'pane');
+    await page.mouse.up();
+
+    await expect(remoteList(page).getByTestId('drop-label')).toHaveCount(0);
+    expect(await calls(page)).toContain('upload /home/user/notes.txt');
+    await complete(page);
+    await expect(remoteList(page).getByText('notes.txt')).toBeVisible();
+  });
+
+  test('dropped on a folder row, it goes into that folder, which lights up', async ({ page }) => {
+    await open(page);
+    await localList(page).getByRole('button', { name: 'notes.txt' }).hover();
+    await page.mouse.down();
+    await remoteList(page).getByRole('button', { name: 'var', exact: true }).hover();
+    await remoteList(page).getByRole('button', { name: 'var', exact: true }).hover({ position: { x: 20, y: 5 } });
+    await expect(remoteList(page).getByTestId('drop-label')).toHaveText('Upload notes.txt to var');
+    await expect(remoteList(page)).toHaveAttribute('data-drop-target', 'row');
+    await page.mouse.up();
+
+    await complete(page);
+    await remoteList(page).getByRole('button', { name: 'var', exact: true }).dblclick();
+    await expect(remoteList(page).getByText('notes.txt')).toBeVisible();
+  });
+
+  test('a server file dragged onto a local folder downloads into it', async ({ page }) => {
+    await open(page);
+    await remoteList(page).getByRole('button', { name: 'config.yml' }).dragTo(
+      localList(page).getByRole('button', { name: 'work', exact: true })
+    );
+    expect(await calls(page)).toContain('download /config.yml');
+    await complete(page);
+    await localList(page).getByRole('button', { name: 'work', exact: true }).dblclick();
+    await expect(localList(page).getByText('config.yml')).toBeVisible();
+  });
+
+  test('on one side, a file dragged onto a folder moves into it — on both sides alike', async ({ page }) => {
+    await open(page);
+    await localList(page).getByRole('button', { name: 'notes.txt' }).dragTo(
+      localList(page).getByRole('button', { name: 'work', exact: true })
+    );
+    expect(await calls(page)).toContain('local-rename /home/user/notes.txt /home/user/work/notes.txt');
+    await expect(localList(page).getByText('notes.txt')).toHaveCount(0);
+
+    await remoteList(page).getByRole('button', { name: 'app.log' }).dragTo(
+      remoteList(page).getByRole('button', { name: 'var', exact: true })
+    );
+    expect(await calls(page)).toContain('rename /app.log');
+    await expect(remoteList(page).getByText('app.log')).toHaveCount(0);
+  });
+
+  test('over its own folder a drag offers nothing, and does nothing', async ({ page }) => {
+    await open(page);
+    await localList(page).getByRole('button', { name: 'notes.txt' }).hover();
+    await page.mouse.down();
+    await localList(page).hover({ position: { x: 40, y: 200 } });
+    await localList(page).hover({ position: { x: 50, y: 210 } });
+    await expect(localList(page)).not.toHaveAttribute('data-drop-target', /.+/);
+    await expect(localList(page).getByTestId('drop-label')).toHaveCount(0);
+    await page.mouse.up();
+    expect(await calls(page)).toEqual([]);
+  });
+
+  test('every marked entry goes when one of them is dragged', async ({ page }) => {
+    await open(page);
+    await remoteList(page).getByTitle('app.log', { exact: true }).click({ modifiers: ['Control'] });
+    await remoteList(page).getByTitle('photo.png', { exact: true }).click({ modifiers: ['Control'] });
+    await remoteList(page).getByRole('button', { name: 'app.log' }).hover();
+    await page.mouse.down();
+    await localList(page).hover({ position: { x: 40, y: 200 } });
+    await localList(page).hover({ position: { x: 50, y: 210 } });
+    await expect(localList(page).getByTestId('drop-label')).toHaveText('Download 2 items to user');
+    await page.mouse.up();
+    expect(await calls(page)).toEqual(expect.arrayContaining(['download /app.log', 'download /photo.png']));
+  });
+});
+
 test.describe('two folders on one host', () => {
   const left = (page: Page) => page.getByRole('region', { name: 'web-1 · 2 file list' });
   const right = (page: Page) => page.getByRole('region', { name: 'web-1 file list' });
@@ -1024,7 +1470,7 @@ test.describe('two folders on one host', () => {
 
   test('dragging a file from one folder to the other moves it', async ({ page }) => {
     await showSecondFolder(page);
-    await left(page).getByRole('button', { name: 'var', exact: true }).click();
+    await left(page).getByRole('button', { name: 'var', exact: true }).dblclick();
     await right(page).getByRole('button', { name: 'config.yml' }).dragTo(left(page));
 
     await expect(left(page).getByText('config.yml')).toBeVisible();
@@ -1036,8 +1482,8 @@ test.describe('two folders on one host', () => {
 
   test('Copy leaves the original where it was', async ({ page }) => {
     await showSecondFolder(page);
-    await right(page).getByRole('button', { name: 'var', exact: true }).click();
-    await left(page).getByRole('checkbox', { name: 'Mark app.log' }).click();
+    await right(page).getByRole('button', { name: 'var', exact: true }).dblclick();
+    await left(page).getByTitle('app.log', { exact: true }).click({ modifiers: ['Control'] });
     await page.getByRole('button', { name: 'Copy', exact: true }).first().click();
 
     await expect(right(page).getByText('app.log')).toBeVisible();
@@ -1049,7 +1495,7 @@ test.describe('two folders on one host', () => {
 
   test('Ctrl-dragging copies instead of moving', async ({ page }) => {
     await showSecondFolder(page);
-    await left(page).getByRole('button', { name: 'var', exact: true }).click();
+    await left(page).getByRole('button', { name: 'var', exact: true }).dblclick();
     await page.keyboard.down('Control');
     await right(page).getByRole('button', { name: 'config.yml' }).dragTo(left(page));
     await page.keyboard.up('Control');
@@ -1060,9 +1506,9 @@ test.describe('two folders on one host', () => {
 
   test('Move sends the marked entries, folders included, into the other folder', async ({ page }) => {
     await showSecondFolder(page);
-    await right(page).getByRole('button', { name: 'var', exact: true }).click();
-    await left(page).getByRole('checkbox', { name: 'Mark app.log' }).click();
-    await left(page).getByRole('checkbox', { name: 'Mark photo.png' }).click();
+    await right(page).getByRole('button', { name: 'var', exact: true }).dblclick();
+    await left(page).getByTitle('app.log', { exact: true }).click({ modifiers: ['Control'] });
+    await left(page).getByTitle('photo.png', { exact: true }).click({ modifiers: ['Control'] });
     await page.getByRole('button', { name: 'Move', exact: true }).first().click();
 
     await expect(right(page).getByText('app.log')).toBeVisible();

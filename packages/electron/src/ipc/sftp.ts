@@ -1,8 +1,10 @@
-import type { IpcMain } from 'electron';
+import { shell, type IpcMain } from 'electron';
+import { mkdir, open } from 'node:fs/promises';
 
-import { listLocalDir, previewLocalFile, readLocalFile, writeLocalFile, SftpManager } from '../core/ssh/sftp.js';
+import { listLocalDir, previewLocalFile, readLocalFile, renameLocal, writeLocalFile, SftpManager } from '../core/ssh/sftp.js';
 import { resolveReference } from '../core/secrets/onePassword.js';
 import { isPermissionDenied, type SudoOp, type SudoResult } from '../core/ssh/sudo.js';
+import { isCanceled } from '../core/ssh/sftpTransfer.js';
 import { sudoPasswords } from './sudo.js';
 import { toCommandError } from '../dto.js';
 import type { GuiState } from '../state/guiState.js';
@@ -54,24 +56,74 @@ export function registerSftpIpc(ipcMain: IpcMain, state: GuiState): void {
       .catch((err: Error) => state.emit('sftp-disconnected', { sessionId, reason: `ListDir failed: ${err.message}` }));
   });
 
-  ipcMain.handle('sftp_upload', (_event, sessionId: number, local: string, remote: string, opId?: number) => {
+  // A folder's listing handed straight back, not shown in a pane: what a drop into a
+  // folder that isn't open is checked against before it could overwrite anything.
+  ipcMain.handle('sftp_list_entries', async (_event, sessionId: number, path: string) => {
+    const manager = state.getSftp(sessionId);
+    if (manager === undefined) throw toCommandError(new Error('the SFTP session is closed'));
+    try {
+      return await manager.listDir(path);
+    } catch (err) {
+      throw toCommandError(err);
+    }
+  });
+
+  // Transfers still running, by session and op id, so `sftp_cancel` can stop them.
+  const running = new Map<string, AbortController>();
+  const runKey = (sessionId: number, opId: number | undefined): string => `${sessionId}:${opId ?? '-'}`;
+
+  /** Runs one transfer: progress as `transfer-progress`, the end as `sftp-op-done` —
+   *  `canceled` when `sftp_cancel` stopped it, `denied` (for the sudo retry) only when
+   *  `deniable` says sudo can redo it. */
+  function transfer(
+    sessionId: number,
+    opId: number | undefined,
+    deniable: boolean,
+    run: (onProgress: (done: number, total: number) => void, signal: AbortSignal) => Promise<void>
+  ): void {
+    const transferId = state.allocateTransferId();
+    const controller = new AbortController();
+    const key = runKey(sessionId, opId);
+    running.set(key, controller);
+    run((done, total) => state.emit('transfer-progress', { sessionId, transferId, opId, done, total }), controller.signal)
+      .then(() => state.emit('sftp-op-done', { sessionId, opId, ok: true }))
+      .catch((err: Error) =>
+        state.emit('sftp-op-done', {
+          sessionId,
+          opId,
+          ok: false,
+          error: err.message,
+          canceled: isCanceled(err) || undefined,
+          denied: deniable && !isCanceled(err) ? isPermissionDenied(err) : undefined
+        })
+      )
+      .finally(() => {
+        if (running.get(key) === controller) running.delete(key);
+      });
+  }
+
+  // A file or a whole folder (a path dropped from the file manager can be either): a
+  // folder goes up with everything in it, as one op with one progress bar. Only a
+  // file's refusal is offered to sudo, which redoes single files.
+  ipcMain.handle('sftp_upload', async (_event, sessionId: number, local: string, remote: string, opId?: number) => {
     const manager = state.getSftp(sessionId);
     if (manager === undefined) return;
-    const transferId = state.allocateTransferId();
-    manager
-      .upload(local, remote, (done, total) => state.emit('transfer-progress', { sessionId, transferId, opId, done, total }))
-      .then(() => state.emit('sftp-op-done', { sessionId, opId, ok: true }))
-      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message, denied: isPermissionDenied(err) }));
+    let isDir = false;
+    try {
+      isDir = await SftpManager.isLocalDir(local);
+    } catch (err) {
+      state.emit('sftp-op-done', { sessionId, opId, ok: false, error: (err as Error).message });
+      return;
+    }
+    transfer(sessionId, opId, !isDir, (onProgress, signal) =>
+      isDir ? manager.uploadDir(local, remote, onProgress, signal) : manager.upload(local, remote, onProgress, signal)
+    );
   });
 
   ipcMain.handle('sftp_download', (_event, sessionId: number, local: string, remote: string, opId?: number) => {
     const manager = state.getSftp(sessionId);
     if (manager === undefined) return;
-    const transferId = state.allocateTransferId();
-    manager
-      .download(remote, local, (done, total) => state.emit('transfer-progress', { sessionId, transferId, opId, done, total }))
-      .then(() => state.emit('sftp-op-done', { sessionId, opId, ok: true }))
-      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message }));
+    transfer(sessionId, opId, false, (onProgress, signal) => manager.download(remote, local, onProgress, signal));
   });
 
   // A whole folder: walks it on the host, then fetches every file below it. One op
@@ -79,11 +131,37 @@ export function registerSftpIpc(ipcMain: IpcMain, state: GuiState): void {
   ipcMain.handle('sftp_download_dir', (_event, sessionId: number, local: string, remote: string, opId?: number) => {
     const manager = state.getSftp(sessionId);
     if (manager === undefined) return;
-    const transferId = state.allocateTransferId();
-    manager
-      .downloadDir(remote, local, (done, total) => state.emit('transfer-progress', { sessionId, transferId, opId, done, total }))
+    transfer(sessionId, opId, false, (onProgress, signal) => manager.downloadDir(remote, local, onProgress, signal));
+  });
+
+  // Stops the named transfers; each still ends with its own `sftp-op-done` (canceled).
+  ipcMain.handle('sftp_cancel', (_event, sessionId: number, opIds: number[]) => {
+    for (const opId of opIds) running.get(runKey(sessionId, opId))?.abort();
+  });
+
+  /** A plain remote op: its end as `sftp-op-done`, a refusal marked for the sudo retry. */
+  function remoteOp(sessionId: number, opId: number | undefined, run: (manager: SftpManager) => Promise<void>): void {
+    const manager = state.getSftp(sessionId);
+    if (manager === undefined) return;
+    run(manager)
       .then(() => state.emit('sftp-op-done', { sessionId, opId, ok: true }))
-      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message }));
+      .catch((err: Error) => state.emit('sftp-op-done', { sessionId, opId, ok: false, error: err.message, denied: isPermissionDenied(err) }));
+  }
+
+  ipcMain.handle('sftp_create_file', (_event, sessionId: number, path: string, opId?: number) => {
+    remoteOp(sessionId, opId, (m) => m.createFile(path));
+  });
+
+  ipcMain.handle('sftp_chmod', (_event, sessionId: number, path: string, mode: number, opId?: number) => {
+    remoteOp(sessionId, opId, (m) => m.chmod(path, mode));
+  });
+
+  ipcMain.handle('sftp_compress', (_event, sessionId: number, dir: string, names: string[], archive: string, opId?: number) => {
+    remoteOp(sessionId, opId, (m) => m.compress(dir, names, archive));
+  });
+
+  ipcMain.handle('sftp_extract', (_event, sessionId: number, archive: string, dest: string, opId?: number) => {
+    remoteOp(sessionId, opId, (m) => m.extract(archive, dest));
   });
 
   ipcMain.handle('sftp_mkdir', (_event, sessionId: number, path: string, opId?: number) => {
@@ -194,6 +272,40 @@ export function registerSftpIpc(ipcMain: IpcMain, state: GuiState): void {
   ipcMain.handle('read_local_file', async (_event, path: string) => {
     try {
       return await readLocalFile(path);
+    } catch (err) {
+      throw toCommandError(err);
+    }
+  });
+
+  // This computer's side of the SFTP tab. A delete goes to the system's trash, so it
+  // can be undone there.
+  ipcMain.handle('local_mkdir', async (_event, path: string) => {
+    try {
+      await mkdir(path);
+    } catch (err) {
+      throw toCommandError(err);
+    }
+  });
+
+  ipcMain.handle('local_create_file', async (_event, path: string) => {
+    try {
+      await (await open(path, 'wx')).close();
+    } catch (err) {
+      throw toCommandError(err);
+    }
+  });
+
+  ipcMain.handle('local_rename', async (_event, from: string, to: string) => {
+    try {
+      await renameLocal(from, to);
+    } catch (err) {
+      throw toCommandError(err);
+    }
+  });
+
+  ipcMain.handle('local_trash', async (_event, path: string) => {
+    try {
+      await shell.trashItem(path);
     } catch (err) {
       throw toCommandError(err);
     }

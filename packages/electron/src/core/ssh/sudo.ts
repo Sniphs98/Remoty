@@ -24,6 +24,8 @@ export type SudoOp =
   | { kind: 'copy'; from: string; to: string }
   | { kind: 'delete'; path: string }
   | { kind: 'mkdir'; path: string }
+  | { kind: 'createFile'; path: string }
+  | { kind: 'chmod'; path: string; mode: number }
   | { kind: 'upload'; local: string; remote: string }
   | { kind: 'write'; path: string; content: string };
 
@@ -43,8 +45,9 @@ export const SUDO_MARKER = 'REMOTY_SUDO_OK';
 /** The shell script (run as `sh -c <script> sh <args…>`) for each action, with its
  *  arguments. Paths travel as positional arguments, never spliced into the script.
  *  `staged` is the temp file an upload/write was put in first. Overwrite rules match
- *  the SFTP originals: a move or copy refuses an existing target, a delete removes
- *  a file or an empty folder only, and a write keeps the target's owner and mode. */
+ *  the SFTP originals: a move, copy or new file refuses an existing target, a delete
+ *  removes a file or a folder with its contents, and a write keeps the target's
+ *  owner and mode. */
 export function sudoScript(op: SudoOp, staged?: string): { script: string; args: string[] } {
   const refuseExisting = `if [ -e "$2" ] || [ -L "$2" ]; then echo "$2 already exists" >&2; exit 1; fi; `;
   switch (op.kind) {
@@ -53,12 +56,20 @@ export function sudoScript(op: SudoOp, staged?: string): { script: string; args:
     case 'copy':
       return { script: `${refuseExisting}cp -Rp -- "$1" "$2"`, args: [op.from, op.to] };
     case 'delete':
+      // A folder goes with everything in it, as the SFTP delete does; a symlink is
+      // removed itself (rm never follows one). `/` is refused here and in the script.
+      if (op.path.replace(/\/+$/, '') === '') throw new Error('refusing to delete /');
       return {
-        script: `if [ -d "$1" ] && [ ! -L "$1" ]; then rmdir -- "$1"; else rm -f -- "$1"; fi`,
+        script: `case "$1" in /|'') echo "refusing to delete $1" >&2; exit 1;; esac; rm -rf -- "$1"`,
         args: [op.path]
       };
     case 'mkdir':
       return { script: `mkdir -- "$1"`, args: [op.path] };
+    case 'createFile':
+      return { script: `${refuseExisting.replaceAll('$2', '$1')}: > "$1"`, args: [op.path] };
+    case 'chmod':
+      if (!Number.isInteger(op.mode) || op.mode < 0 || op.mode > 0o7777) throw new Error(`invalid mode ${op.mode}`);
+      return { script: `chmod -- "$1" "$2"`, args: [op.mode.toString(8), op.path] };
     case 'upload':
     case 'write': {
       if (staged === undefined) throw new Error(`${op.kind} needs a staged file`);
