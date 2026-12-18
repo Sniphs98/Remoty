@@ -24,12 +24,13 @@ export function isHidden(entry: FileEntryDto): boolean {
   return entry.name.startsWith('.') && entry.name !== '..';
 }
 
-/** The entries as the pane shows them: `..` first, then folders before files, each
- *  group in the chosen column's order (ties by name); filtered and hidden ones left out. */
+/** The entries as the pane shows them: folders before files, each group in the chosen
+ *  column's order (ties by name); filtered and hidden ones left out, and `..` too — the
+ *  way up is the pane's Up button, as in the Windows Explorer. */
 export function visibleEntries(entries: FileEntryDto[], view: ListView): FileEntryDto[] {
   const needle = view.filter.trim().toLowerCase();
   const shown = entries.filter(
-    (e) => e.name === '..' || ((view.showHidden || !isHidden(e)) && (!needle || e.name.toLowerCase().includes(needle)))
+    (e) => e.name !== '..' && (view.showHidden || !isHidden(e)) && (!needle || e.name.toLowerCase().includes(needle))
   );
   const sign = view.descending ? -1 : 1;
   const byKey = (a: FileEntryDto, b: FileEntryDto): number => {
@@ -47,8 +48,6 @@ export function visibleEntries(entries: FileEntryDto[], view: ListView): FileEnt
     }
   };
   return shown.sort((a, b) => {
-    if (a.name === '..') return -1;
-    if (b.name === '..') return 1;
     if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
     const key = byKey(a, b);
     if (key) return sign * key;

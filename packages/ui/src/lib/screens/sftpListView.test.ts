@@ -33,21 +33,21 @@ const entries = [
 const names = (list: FileEntryDto[]) => list.map((x) => x.name);
 
 describe('visibleEntries', () => {
-  it('puts .. first and folders before files, names in natural order', () => {
-    expect(names(visibleEntries(entries, DEFAULT_VIEW))).toEqual(['..', 'src', '.env', 'a.txt', 'b.log', 'file2', 'file10']);
+  it('leaves .. out and puts folders before files, names in natural order', () => {
+    expect(names(visibleEntries(entries, DEFAULT_VIEW))).toEqual(['src', '.env', 'a.txt', 'b.log', 'file2', 'file10']);
   });
 
   it('sorts by a column either way, folders still first', () => {
     expect(names(visibleEntries(entries, { ...DEFAULT_VIEW, sort: 'size', descending: true }))).toEqual([
-      '..', 'src', 'b.log', 'a.txt', '.env', 'file2', 'file10'
+      'src', 'b.log', 'a.txt', '.env', 'file2', 'file10'
     ]);
-    expect(names(visibleEntries(entries, { ...DEFAULT_VIEW, sort: 'mtime' })).slice(2)).toEqual(['file2', 'file10', 'b.log', 'a.txt', '.env']);
+    expect(names(visibleEntries(entries, { ...DEFAULT_VIEW, sort: 'mtime' })).slice(1)).toEqual(['file2', 'file10', 'b.log', 'a.txt', '.env']);
   });
 
   it('filters by name, ignoring case, and can hide dot files', () => {
-    expect(names(visibleEntries(entries, { ...DEFAULT_VIEW, filter: 'FILE' }))).toEqual(['..', 'file2', 'file10']);
+    expect(names(visibleEntries(entries, { ...DEFAULT_VIEW, filter: 'FILE' }))).toEqual(['file2', 'file10']);
     expect(names(visibleEntries(entries, { ...DEFAULT_VIEW, showHidden: false }))).not.toContain('.env');
-    expect(names(visibleEntries(entries, { ...DEFAULT_VIEW, showHidden: false }))).toContain('..');
+    expect(names(visibleEntries(entries, { ...DEFAULT_VIEW, showHidden: false }))).not.toContain('..');
   });
 });
 

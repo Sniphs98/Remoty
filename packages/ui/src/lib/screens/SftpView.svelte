@@ -1465,6 +1465,8 @@
           showOwner={leftHost}
           onShownChange={(shown) => keepMarks('local', shown)}
           onNavigate={(e) => navigate('local', e)}
+          onGoTo={(path) => goTo('local', path)}
+          historyKey={leftHost ? 'host' : 'local'}
           onToggleMark={(p) => toggleMark('local', p)}
           onSelectOnly={(p) => selectOnly('local', p)}
           onSelectRange={(p, shown) => selectRange('local', p, shown)}
@@ -1570,6 +1572,7 @@
         side="remote"
         pane={view.remote}
         onNavigate={(e) => navigate('remote', e)}
+        onGoTo={(path) => goTo('remote', path)}
         onToggleMark={(p) => toggleMark('remote', p)}
         onSelectOnly={(p) => selectOnly('remote', p)}
         onSelectRange={(p, shown) => selectRange('remote', p, shown)}

@@ -21,7 +21,10 @@ export default {
       fg: 'var(--text)',
       muted: 'var(--text-muted)',
       faint: 'var(--text-faint)',
-      accent: 'var(--accent)',
+      // Mixed rather than plain, so an opacity step (bg-accent/15 for a selected row)
+      // works on a variable: Tailwind can't fade `var(--accent)` itself and would drop
+      // the class.
+      accent: 'color-mix(in srgb, var(--accent) calc(<alpha-value> * 100%), transparent)',
       'accent-fg': 'var(--accent-fg)',
       focus: 'var(--focus-ring)',
       glass: 'var(--glass)',
