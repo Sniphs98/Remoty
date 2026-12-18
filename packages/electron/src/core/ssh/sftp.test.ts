@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { copyCommand, guardTransferPaths, isSafeLocalName, planFolderDownload, type RemoteListing, listLocalDir, posixParent, previewLocalFile, sortEntries, throttleProgress, type FileEntry } from './sftp.js';
+import { archiveSuffix, compressCommand, extractCommand, ownerFromLongname, renameLocal, copyCommand, guardTransferPaths, isSafeLocalName, planFolderDownload, type RemoteListing, listLocalDir, posixParent, previewLocalFile, sortEntries, throttleProgress, type FileEntry } from './sftp.js';
 
 // sftp.rs is almost entirely I/O against a live SFTP session (untestable
 // without a real server); this ports what's pure or exercisable against the
@@ -209,5 +209,54 @@ describe('isSafeLocalName', () => {
     for (const name of ['', '.', '..', 'a/b', 'nul\0']) expect(isSafeLocalName(name, 'linux')).toBe(false);
     expect(isSafeLocalName('..\\evil', 'win32')).toBe(false);
     expect(isSafeLocalName('my..file.txt', 'linux')).toBe(true);
+  });
+});
+
+describe('archives', () => {
+  it('packs names from inside their folder, quoted, after --', () => {
+    expect(compressCommand('/srv/my app', ['-a', "it's"], '/srv/my app/out.tar.gz')).toBe(
+      `cd -- '/srv/my app' && tar -czf '/srv/my app/out.tar.gz' -- '-a' 'it'\\''s'`
+    );
+    expect(() => compressCommand('/srv', [], '/srv/x.tar.gz')).toThrow(/nothing/);
+    expect(() => compressCommand('/srv', ['a/b'], '/srv/x.tar.gz')).toThrow(/one folder/);
+  });
+
+  it('knows which names are archives', () => {
+    expect(archiveSuffix('site.TAR.GZ')).toBe('.tar.gz');
+    expect(archiveSuffix('a.tgz')).toBe('.tgz');
+    expect(archiveSuffix('a.zip')).toBe('.zip');
+    expect(archiveSuffix('a.gz')).toBeUndefined();
+    expect(archiveSuffix('.zip')).toBeUndefined();
+  });
+
+  it('unpacks into a new folder: unzip for zip, tar for the rest', () => {
+    expect(extractCommand('/srv/a.zip', '/srv/a')).toBe(`mkdir -- '/srv/a' && unzip -q '/srv/a.zip' -d '/srv/a'`);
+    expect(extractCommand('/srv/a.tar.xz', '/srv/a')).toBe(`mkdir -- '/srv/a' && tar -xf '/srv/a.tar.xz' -C '/srv/a'`);
+    expect(() => extractCommand('a.zip', '/srv/a')).toThrow(/absolute/);
+    expect(() => extractCommand('/srv/a.txt', '/srv/a')).toThrow(/not an archive/);
+  });
+});
+
+describe('ownerFromLongname', () => {
+  it('reads the owner column of an ls -l style line', () => {
+    expect(ownerFromLongname('-rw-r--r--    1 alice    staff        42 Jan  1 12:00 notes.txt')).toBe('alice');
+    expect(ownerFromLongname('drwxr-xr-x 2 root root 4096 Jan 1 2025 etc')).toBe('root');
+    expect(ownerFromLongname('notes.txt')).toBeUndefined();
+    expect(ownerFromLongname(undefined)).toBeUndefined();
+  });
+});
+
+describe('renameLocal', () => {
+  it('renames, but never over an existing entry', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'remoty-rn-'));
+    try {
+      await writeFile(join(dir, 'a'), 'A');
+      await writeFile(join(dir, 'b'), 'B');
+      await expect(renameLocal(join(dir, 'a'), join(dir, 'b'))).rejects.toThrow(/already exists/);
+      await renameLocal(join(dir, 'a'), join(dir, 'c'));
+      expect((await listLocalDir(dir)).map((e) => e.name)).toEqual(['..', 'b', 'c']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

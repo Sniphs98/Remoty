@@ -35,6 +35,7 @@
   import {
     sftpOpen,
     sftpList,
+    sftpListEntries,
     sftpClose,
     sftpUpload,
     sftpDownload,
@@ -43,6 +44,15 @@
     sftpRename,
     sftpCopy,
     sftpDelete,
+    sftpCancel,
+    sftpCreateFile,
+    sftpChmod,
+    sftpCompress,
+    sftpExtract,
+    localMkdir,
+    localCreateFile,
+    localRename,
+    localTrash,
     sftpPreview,
     sftpReadFile,
     sftpWriteFile,
@@ -58,6 +68,16 @@
     sftpDefaultPath
   } from '$lib/ipc/commands';
   import { isOnePasswordReference } from './onePasswordRef';
+  import {
+    archiveNameFor,
+    existingNames,
+    extractFolderName,
+    formatMode,
+    freeName,
+    modeToOctal,
+    parseOctalMode
+  } from './sftpListView';
+  import { folderName, guardWindowDrops, itemsLabel, type DragSource, type DropPlan, type Dropped } from './sftpDrag';
   import { commandInFolder, fillFilePlaceholder, sftpMenuGroups, type SnippetTarget } from './snippetPlaceholders';
 
   let { session, active }: { session: Session; active: boolean } = $props();
@@ -66,8 +86,6 @@
   let openError = $state<string | undefined>(undefined);
   let destroyed = false;
   let mirrored: string | undefined;
-  let dragged: { side: PaneSide; entry: FileEntryDto } | undefined;
-  let stopExternalDrop: (() => void) | undefined;
 
   // Queued mutations not yet sent. The pump effect starts whichever `readyOps` allows —
   // side by side within a batch, batches in order, never two on one path (see
@@ -78,10 +96,20 @@
   let nextOpId = 1;
   let nextBatch = 1;
 
-  // A pending mkdir/rename input. Rename carries the entry being renamed.
-  let prompt = $state<{ kind: 'mkdir' | 'rename'; value: string; target?: FileEntryDto } | null>(
+  // A pending name input: a new folder or file, a rename (with the entry being renamed),
+  // or the archive a compress makes (with the entries going in). `side` is the pane it
+  // acts in — the left one only while it shows this computer.
+  type PromptKind = 'mkdir' | 'file' | 'rename' | 'compress';
+  let prompt = $state<{ kind: PromptKind; side: PaneSide; value: string; target?: FileEntryDto; entries?: FileEntryDto[] } | null>(
     null
   );
+
+  // A transfer that would overwrite what is already there, waiting for the user to say
+  // overwrite, skip those, or cancel.
+  let overwriteAsk = $state<{ kind: 'upload' | 'download'; entries: FileEntryDto[]; destDir: string; existing: string[] } | null>(null);
+
+  // The permissions dialog: the entries it sets, and the mode as typed / ticked.
+  let chmodForm = $state<{ entries: FileEntryDto[]; mode: number; text: string } | null>(null);
 
   // The open right-click menu, if any — built fresh from the current selection each time
   // it opens (see openEntryMenu/openEmptyMenu), so its items always match what's marked.
@@ -187,7 +215,8 @@
   );
 
   const leftMarked = $derived(markedEntries(leftPane));
-  const localMarkedFiles = $derived(leftHost ? [] : leftMarked.filter((e) => !e.isDir));
+  // Files and folders alike: a folder uploads with everything below it.
+  const localUploads = $derived(leftHost ? [] : leftMarked.filter((e) => e.name !== '..'));
   const remoteMarked = $derived(view ? markedEntries(view.remote) : []);
   // Files and folders alike: a folder downloads with everything below it.
   const remoteDownloads = $derived(remoteMarked.filter((e) => e.name !== '..'));
@@ -369,34 +398,6 @@
     void sftpList(id, path).catch((err) => sftp.paneError(id, 'remote', errMsg(err)));
   }
 
-  /** Wires the OS's native drag/drop of external files onto the window (replaces
-   *  Tauri's webview drag/drop event). `getPathForFile` resolves each dropped
-   *  `File` to an absolute path via the preload bridge. */
-  function attachExternalDrop(onDrop: (paths: string[]) => void): () => void {
-    const preventDefault = (e: DragEvent): void => e.preventDefault();
-    const handleDrop = (e: DragEvent): void => {
-      e.preventDefault();
-      const bridge = window.remoty;
-      if (!bridge || !e.dataTransfer) return;
-      const paths = Array.from(e.dataTransfer.files)
-        .map((f) => {
-          try {
-            return bridge.getPathForFile(f);
-          } catch {
-            return '';
-          }
-        })
-        .filter((p) => p !== '');
-      if (paths.length > 0) onDrop(paths);
-    };
-    window.addEventListener('dragover', preventDefault);
-    window.addEventListener('drop', handleDrop);
-    return () => {
-      window.removeEventListener('dragover', preventDefault);
-      window.removeEventListener('drop', handleDrop);
-    };
-  }
-
   onMount(() => {
     void refreshSnippets();
     void (async () => {
@@ -421,13 +422,6 @@
       }
       backendId = id;
       sftp.open(id, session.hostName);
-      stopExternalDrop = attachExternalDrop((paths) => {
-        if (active && paths.length > 0) uploadExternal(paths);
-      });
-      if (destroyed) {
-        stopExternalDrop();
-        stopExternalDrop = undefined;
-      }
       void openLocal(home);
       // The host's configured default path, if any (tech-gui.md §4.1) — otherwise the
       // server root, as before.
@@ -453,7 +447,6 @@
       void sftpClose(backendId).catch(() => {});
       sftp.remove(backendId);
     }
-    stopExternalDrop?.();
     closeLeftSession();
   });
 
@@ -594,8 +587,8 @@
     const plan = pastePlan(fileClip, onServer(side));
     const entries = fileClip.entries as FileEntryDto[];
     if (plan.kind === 'relocate') relocate(entries, dir, plan.mode);
-    else if (plan.kind === 'upload') enqueue(...entries.filter((e) => !e.isDir).map((e) => uploadOp(e.path, dir, e.name)));
-    else if (plan.kind === 'download') enqueue(...entries.map((e) => downloadOp(e.path, dir, e.name, e.isDir)));
+    else if (plan.kind === 'upload') transferChecked('upload', entries, dir);
+    else if (plan.kind === 'download') transferChecked('download', entries, dir);
     else return;
     // A cut is used up by its paste; a copy can be pasted again.
     if (fileClip.mode === 'cut') fileClip = null;
@@ -655,9 +648,14 @@
     if (at.id != null) sftp.selectOnly(at.id, at.side, path);
   }
 
-  function selectRange(side: PaneSide, path: string): void {
+  function selectRange(side: PaneSide, path: string, shown: string[]): void {
     const at = slot(side);
-    if (at.id != null) sftp.selectRange(at.id, at.side, path);
+    if (at.id != null) sftp.selectRange(at.id, at.side, path, shown);
+  }
+
+  function keepMarks(side: PaneSide, shown: string[]): void {
+    const at = slot(side);
+    if (at.id != null) sftp.keepMarks(at.id, at.side, shown);
   }
 
   function clearMarks(side: PaneSide): void {
@@ -720,16 +718,78 @@
     ];
   }
 
-  function uploadOp(localPath: string, remoteDir: string, name: string): BatchOp {
+  /** A file, or a whole folder with everything below it (the backend tells which). Only
+   *  a file can be redone with sudo; a dropped path that turns out to be a folder is
+   *  never offered it (the backend doesn't mark a folder's refusal as one). */
+  function uploadOp(localPath: string, remoteDir: string, name: string, isDir = false): BatchOp {
     const dest = joinRemote(remoteDir, name);
     return {
       kind: 'upload',
       name,
       refresh: 'remote',
       key: opKey('remote', dest),
-      sudo: { kind: 'upload', local: localPath, remote: dest },
+      sudo: isDir ? undefined : { kind: 'upload', local: localPath, remote: dest },
       send: (sid, opId) => sftpUpload(sid, localPath, dest, opId)
     };
+  }
+
+  /** The listing of `dir` if a pane is showing it — what a transfer into it can be
+   *  checked against without asking the server. */
+  function listingOf(kind: 'upload' | 'download', dir: string): FileEntryDto[] | undefined {
+    if (!view) return undefined;
+    if (kind === 'upload') return view.remote.path === dir ? view.remote.entries : undefined;
+    return !leftHost && view.local.path === dir ? view.local.entries : undefined;
+  }
+
+  /** The listing of `dir` on the side a transfer writes to, read for the check when no
+   *  pane shows it (a drop onto a folder row). Unreadable: nothing to compare against. */
+  async function fetchListing(kind: 'upload' | 'download', dir: string): Promise<FileEntryDto[]> {
+    const id = backendId;
+    try {
+      if (kind === 'download') return await listLocalDir(dir);
+      return id == null ? [] : await sftpListEntries(id, dir);
+    } catch {
+      return [];
+    }
+  }
+
+  /** Uploads or downloads `entries` into `destDir` — asking first when that would
+   *  replace something already there (a folder already there is merged into). */
+  function transferChecked(kind: 'upload' | 'download', entries: FileEntryDto[], destDir: string): void {
+    const list = entries.filter((e) => e.name !== '..');
+    if (list.length === 0) return;
+    const check = (listing: FileEntryDto[]): void => {
+      const existing = existingNames(list.map((e) => e.name), listing);
+      if (existing.length > 0) overwriteAsk = { kind, entries: list, destDir, existing };
+      else runTransfer(kind, list, destDir);
+    };
+    const shown = listingOf(kind, destDir);
+    if (shown) check(shown);
+    else void fetchListing(kind, destDir).then(check);
+  }
+
+  function runTransfer(kind: 'upload' | 'download', entries: FileEntryDto[], destDir: string): void {
+    enqueue(
+      ...entries.map((e) => (kind === 'upload' ? uploadOp(e.path, destDir, e.name, e.isDir) : downloadOp(e.path, destDir, e.name, e.isDir)))
+    );
+  }
+
+  function answerOverwrite(answer: 'overwrite' | 'skip'): void {
+    const ask = overwriteAsk;
+    overwriteAsk = null;
+    if (!ask) return;
+    const entries = answer === 'overwrite' ? ask.entries : ask.entries.filter((e) => !ask.existing.includes(e.name));
+    runTransfer(ask.kind, entries, ask.destDir);
+  }
+
+  /** Stops every transfer: those running (each ends as canceled, not as an error) and
+   *  those still queued. Other queued actions stay. */
+  function cancelTransfers(): void {
+    const id = backendId;
+    if (id == null || !view) return;
+    outbox = outbox.filter((op) => op.kind !== 'upload' && op.kind !== 'download');
+    const running = view.pending.filter((op) => op.kind === 'upload' || op.kind === 'download').map((op) => op.id);
+    if (running.length > 0) void sftpCancel(id, running).catch((err) => lastError.set(errMsg(err)));
   }
 
   /** A file, or a whole folder (`isDir`) with everything below it — one op, one
@@ -747,31 +807,20 @@
 
   function upload(): void {
     if (!view) return;
-    const dir = view.remote.path;
-    enqueue(...localMarkedFiles.map((file) => uploadOp(file.path, dir, file.name)));
+    transferChecked('upload', localUploads, view.remote.path);
   }
 
-  function uploadExternal(paths: string[]): void {
-    if (!view) return;
-    const remoteDir = view.remote.path;
-    enqueue(
-      ...paths
-        .map((path) => ({ path, name: path.split(/[\\/]/).pop() ?? '' }))
-        .filter((file) => file.name && file.name !== '.' && file.name !== '..')
-        .map((file) => uploadOp(file.path, remoteDir, file.name))
-    );
+  // Dropped from the file manager: files or folders, which the backend tells apart.
+  function uploadExternal(paths: string[], destDir: string): void {
+    const entries = paths
+      .map((path): FileEntryDto => ({ path, name: path.split(/[\\/]/).pop() ?? '', size: 0, isDir: false }))
+      .filter((file) => file.name && file.name !== '.' && file.name !== '..');
+    transferChecked('upload', entries, destDir);
   }
 
   function download(): void {
     if (!view) return;
-    const dir = view.local.path;
-    enqueue(...remoteDownloads.map((entry) => downloadOp(entry.path, dir, entry.name, entry.isDir)));
-  }
-
-  function startDrag(side: PaneSide, entry: FileEntryDto): void {
-    // Folders drag from the host (a download takes them whole), not from this computer.
-    if (entry.isDir && !leftHost && side === 'local') return;
-    dragged = { side, entry };
+    transferChecked('download', remoteDownloads, view.local.path);
   }
 
   // Moves or copies `entries` into `destDir` on the host. A move is an SFTP rename, so a
@@ -817,31 +866,83 @@
     relocate(remoteMarked, leftPane.path, mode);
   }
 
-  /** Ctrl (Option on macOS, as in Finder) held at the drop copies instead of moving. */
-  function isCopyDrop(event: DragEvent): boolean {
-    return event.ctrlKey || event.altKey;
+  // Drag and drop (sftpDrag.ts). Both panes behave alike: what a drop does depends only
+  // on which machine each side is on — between this computer and the host it's an
+  // upload or a download, on one machine a move (Ctrl/Option: a copy, on the host). A
+  // drop lands in the pane's folder, or in the folder row it is let go on.
+
+  /** Whether a pane shows the host's files (the right always; the left when switched). */
+  function onHost(side: PaneSide): boolean {
+    return side === 'remote' || leftHost;
   }
 
-  function dropOn(side: PaneSide, event: DragEvent): void {
-    const id = backendId;
-    const source = dragged;
-    dragged = undefined;
-    if (id == null || !view || !source || source.side === side) return;
+  /** `path` without its last part (`/a/b` → `/a`, `C:\a` → `C:`), trailing separators ignored. */
+  function parentDir(path: string): string {
+    const trimmed = trimSep(path);
+    const at = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    return at <= 0 ? '/' : trimmed.slice(0, at);
+  }
 
-    if (leftHost) {
-      // Dragging a marked entry takes the whole selection with it, like a file manager.
-      const fromPane = source.side === 'local' ? leftPane : view.remote;
-      const entries = fromPane.marked.has(source.entry.path) ? markedEntries(fromPane) : [source.entry];
-      relocate(entries, side === 'local' ? leftPane.path : view.remote.path, isCopyDrop(event) ? 'copy' : 'move');
+  function trimSep(path: string): string {
+    return path.replace(/[\\/]+$/, '') || '/';
+  }
+
+  /** Into the folder it is already in, onto itself, or into a folder below itself. */
+  function goesNowhere(entry: FileEntryDto, dir: string): boolean {
+    const to = trimSep(dir);
+    const from = trimSep(entry.path);
+    return to === from || to.startsWith(`${from}/`) || to.startsWith(`${from}\\`) || to === trimSep(parentDir(entry.path));
+  }
+
+  function planDrop(side: PaneSide, source: DragSource, dir: string, copy: boolean): DropPlan | null {
+    if (!view) return null;
+    const into = folderName(dir);
+    const toHost = onHost(side);
+    if (source.kind === 'files') {
+      // From the file manager: only to the host — this computer has them already.
+      return toHost ? { effect: 'copy', action: 'upload', label: `Upload to ${into}` } : null;
+    }
+    const what = itemsLabel(source.entries);
+    const fromHost = onHost(source.from);
+    if (fromHost !== toHost) {
+      return toHost
+        ? { effect: 'copy', action: 'upload', label: `Upload ${what} to ${into}` }
+        : { effect: 'copy', action: 'download', label: `Download ${what} to ${into}` };
+    }
+    if (source.entries.some((e) => goesNowhere(e, dir))) return null;
+    // This computer only moves (a rename); the host copies too, with `cp` there.
+    if (copy && !toHost) return null;
+    return copy
+      ? { effect: 'copy', action: 'copy', label: `Copy ${what} into ${into}` }
+      : { effect: 'move', action: 'move', label: `Move ${what} into ${into}` };
+  }
+
+  function dropInto(side: PaneSide, dropped: Dropped, dir: string, copy: boolean): void {
+    if (!view || planDrop(side, dropped.kind === 'files' ? { kind: 'files' } : dropped, dir, copy) === null) return;
+    if (dropped.kind === 'files') {
+      uploadExternal(dropped.paths, dir);
       return;
     }
-    if (source.side === 'local' && side === 'remote') {
-      if (source.entry.isDir) return;
-      enqueue(uploadOp(source.entry.path, view.remote.path, source.entry.name));
-    } else if (source.side === 'remote' && side === 'local') {
-      enqueue(downloadOp(source.entry.path, view.local.path, source.entry.name, source.entry.isDir));
-    }
+    const toHost = onHost(side);
+    const fromHost = onHost(dropped.from);
+    if (fromHost && toHost) relocate(dropped.entries, dir, copy ? 'copy' : 'move');
+    else if (toHost) transferChecked('upload', dropped.entries, dir);
+    else if (fromHost) transferChecked('download', dropped.entries, dir);
+    else moveLocal(dropped.entries, dir);
   }
+
+  /** On this computer, into another folder; a name already there is refused, not replaced. */
+  function moveLocal(entries: FileEntryDto[], dir: string): void {
+    void localAction(async () => {
+      for (const entry of entries) await localRename(entry.path, joinLocal(dir, entry.name));
+    });
+  }
+
+  // While this tab is shown, a drop outside the panes does nothing (rather than the
+  // window opening the dropped file).
+  $effect(() => {
+    if (active) return guardWindowDrops();
+  });
 
   function remove(): void {
     enqueue(
@@ -863,12 +964,88 @@
     deleteConfirm = false;
   }
 
-  function openPrompt(kind: 'mkdir' | 'rename'): void {
-    if (kind === 'rename' && singleRemoteMark) {
-      prompt = { kind, value: singleRemoteMark.name, target: singleRemoteMark };
-    } else if (kind === 'mkdir') {
-      prompt = { kind, value: '' };
+  function openPrompt(kind: PromptKind, side: PaneSide = 'remote'): void {
+    if (side === 'local' && leftHost) return;
+    const marked = side === 'remote' ? remoteMarked : leftMarked.filter((e) => e.name !== '..');
+    if (kind === 'rename') {
+      if (marked.length === 1) prompt = { kind, side, value: marked[0].name, target: marked[0] };
+    } else if (kind === 'compress') {
+      if (marked.length > 0 && view) prompt = { kind, side, value: archiveNameFor(marked.map((e) => e.name), view.remote.path), entries: marked };
+    } else {
+      prompt = { kind, side, value: '' };
     }
+  }
+
+  /** "Extract here": unpacks the archive into a new folder named after it (numbered
+   *  when that name is taken), never over what is there. */
+  function extractHere(entry: FileEntryDto): void {
+    const folder = extractFolderName(entry.name);
+    if (!view || !folder) return;
+    const dest = joinRemote(view.remote.path, freeName(folder, view.remote.entries));
+    enqueue({
+      kind: 'extract',
+      name: entry.name,
+      refresh: 'remote',
+      key: opKey('remote', dest),
+      send: (sid, opId) => sftpExtract(sid, entry.path, dest, opId)
+    });
+  }
+
+  function openChmod(): void {
+    const entries = remoteMarked;
+    if (entries.length === 0) return;
+    const mode = entries[0].mode ?? (entries[0].isDir ? 0o755 : 0o644);
+    chmodForm = { entries, mode, text: modeToOctal(mode) };
+  }
+
+  function toggleModeBit(bit: number): void {
+    if (!chmodForm) return;
+    const mode = chmodForm.mode ^ bit;
+    chmodForm = { ...chmodForm, mode, text: modeToOctal(mode) };
+  }
+
+  function typeMode(text: string): void {
+    if (!chmodForm) return;
+    const mode = parseOctalMode(text);
+    chmodForm = { ...chmodForm, text, mode: mode ?? chmodForm.mode };
+  }
+
+  function submitChmod(): void {
+    const form = chmodForm;
+    if (!form || parseOctalMode(form.text) === undefined) return;
+    const mode = form.mode;
+    enqueue(
+      ...form.entries.map(
+        (entry): BatchOp => ({
+          kind: 'chmod',
+          name: entry.name,
+          refresh: 'remote',
+          key: opKey('remote', entry.path),
+          sudo: { kind: 'chmod', path: entry.path, mode },
+          send: (sid, opId) => sftpChmod(sid, entry.path, mode, opId)
+        })
+      )
+    );
+    chmodForm = null;
+  }
+
+  // This computer's side: a new folder or file, a rename, a move to the trash. They
+  // return at once, so they skip the queue and the pane re-lists straight after.
+  async function localAction(run: () => Promise<void>): Promise<void> {
+    try {
+      await run();
+    } catch (err) {
+      lastError.set(errMsg(err));
+    }
+    if (view) void refreshLocal(view.local.path);
+  }
+
+  function trashLocal(): void {
+    const entries = leftMarked.filter((e) => e.name !== '..');
+    if (leftHost || entries.length === 0) return;
+    void localAction(async () => {
+      for (const entry of entries) await localTrash(entry.path);
+    });
   }
 
   function openEntry(side: PaneSide, entry: FileEntryDto): void {
@@ -939,8 +1116,8 @@
   // Right-click menus (tech-gui.md §3.2): built fresh from the current selection each
   // time one opens, so a batch right-click (an entry inside an existing multi-mark, see
   // SftpPane's oncontextmenu) offers the batch actions rather than just the one entry.
-  // The remote side already supports rename/delete via the core; the local side is
-  // browse + upload only — there's no local filesystem mutation command (yet).
+  // The remote side renames, deletes, sets permissions and packs/unpacks through the
+  // core; the local side has new folder/file, rename and move-to-trash.
   // Fetches the current Automation library fresh (this tab never keeps its own copy — the
   // Snippets screen may have changed it since) and opens the searchable picker (the ⌘K
   // window) with the ones that can actually take a file: at least one `'text'` param to
@@ -1028,6 +1205,11 @@
           ] satisfies ContextMenuItem[]
         : [{ label: downloads > 1 ? `Download ${downloads} items` : 'Download', icon: 'download', onSelect: download, disabled: downloads === 0 }] satisfies ContextMenuItem[]),
       { label: 'Rename', icon: 'edit', onSelect: () => openPrompt('rename'), disabled: !singleRemoteMark },
+      { label: 'Permissions…', icon: 'key', onSelect: openChmod, disabled: count === 0 },
+      { label: count > 1 ? `Compress ${count} items…` : 'Compress…', icon: 'file', onSelect: () => openPrompt('compress'), disabled: count === 0 },
+      ...(count === 1 && !entry.isDir && extractFolderName(entry.name)
+        ? [{ label: 'Extract here', icon: 'folder', onSelect: () => extractHere(entry) } satisfies ContextMenuItem]
+        : []),
       { label: count > 1 ? `Delete ${count} items` : 'Delete', icon: 'trash', danger: true, onSelect: () => (deleteConfirm = true), disabled: count === 0 },
       {
         label: 'Run automation with this file…',
@@ -1036,6 +1218,7 @@
         disabled: entry.isDir
       },
       { label: 'New folder', icon: 'plus', onSelect: () => openPrompt('mkdir') },
+      { label: 'New file', icon: 'file', onSelect: () => openPrompt('file') },
       { label: 'Refresh', icon: 'refresh', onSelect: () => refreshRemote(currentView.remote.path) },
       // A snippet takes one path, so a batch right-click doesn't offer them rather than
       // quietly running against just the entry under the cursor.
@@ -1050,6 +1233,7 @@
     return [
       ...clipboardItems('remote'),
       { label: 'New folder', icon: 'plus', onSelect: () => openPrompt('mkdir') },
+      { label: 'New file', icon: 'file', onSelect: () => openPrompt('file') },
       { label: 'Refresh', icon: 'refresh', onSelect: () => refreshRemote(currentView.remote.path) },
       ...snippetMenuItems('folder', folder)
     ];
@@ -1066,11 +1250,13 @@
         { label: 'Refresh', icon: 'refresh', onSelect: () => refreshLeft(leftPane.path) }
       ];
     }
-    const files = localMarkedFiles.length;
+    const uploads = localUploads.length;
     return [
       { label: 'Open', icon: entry.isDir ? 'folder' : 'file', onSelect: () => openEntry('local', entry), disabled: marked > 1 },
       ...clipboardItems('local', entry),
-      { label: files > 1 ? `Upload ${files} files` : 'Upload', icon: 'upload', onSelect: upload, disabled: files === 0 },
+      { label: uploads > 1 ? `Upload ${uploads} items` : 'Upload', icon: 'upload', onSelect: upload, disabled: uploads === 0 },
+      { label: 'Rename', icon: 'edit', onSelect: () => openPrompt('rename', 'local'), disabled: uploads !== 1 },
+      { label: uploads > 1 ? `Move ${uploads} items to the trash` : 'Move to the trash', icon: 'trash', danger: true, onSelect: trashLocal, disabled: uploads === 0 },
       {
         label: 'Run automation with this file…',
         icon: 'play',
@@ -1079,12 +1265,23 @@
         onSelect: () => void openFileAutomationPicker(entry, undefined),
         disabled: entry.isDir
       },
+      { label: 'New folder', icon: 'plus', onSelect: () => openPrompt('mkdir', 'local') },
+      { label: 'New file', icon: 'file', onSelect: () => openPrompt('file', 'local') },
       { label: 'Refresh', icon: 'refresh', onSelect: () => void refreshLocal(currentView.local.path) }
     ];
   }
 
   function localEmptyMenuItems(): ContextMenuItem[] {
-    return [...clipboardItems('local'), { label: 'Refresh', icon: 'refresh', onSelect: () => refreshLeft(leftPane.path) }];
+    return [
+      ...clipboardItems('local'),
+      ...(leftHost
+        ? []
+        : ([
+            { label: 'New folder', icon: 'plus', onSelect: () => openPrompt('mkdir', 'local') },
+            { label: 'New file', icon: 'file', onSelect: () => openPrompt('file', 'local') }
+          ] satisfies ContextMenuItem[])),
+      { label: 'Refresh', icon: 'refresh', onSelect: () => refreshLeft(leftPane.path) }
+    ];
   }
 
   function openEntryContextMenu(side: PaneSide, entry: FileEntryDto, event: MouseEvent): void {
@@ -1170,12 +1367,24 @@
 
   function submitPrompt(): void {
     const id = backendId;
-    if (id == null || !view || !prompt) return;
-    const value = prompt.value.trim();
+    const p = prompt;
+    if (id == null || !view || !p) return;
+    const value = p.value.trim();
     if (!value) return;
+    prompt = null;
+    if (p.side === 'local') {
+      const dest = joinLocal(view.local.path, value);
+      if (p.kind === 'mkdir') void localAction(() => localMkdir(dest));
+      else if (p.kind === 'file') void localAction(() => localCreateFile(dest));
+      else if (p.kind === 'rename' && p.target) {
+        const from = p.target.path;
+        void localAction(() => localRename(from, dest));
+      }
+      return;
+    }
     const dir = view.remote.path;
     const dest = joinRemote(dir, value);
-    if (prompt.kind === 'mkdir') {
+    if (p.kind === 'mkdir') {
       enqueue({
         kind: 'mkdir',
         refresh: 'remote',
@@ -1183,8 +1392,26 @@
         sudo: { kind: 'mkdir', path: dest },
         send: (sid, opId) => sftpMkdir(sid, dest, opId)
       });
-    } else if (prompt.target) {
-      const from = prompt.target.path;
+    } else if (p.kind === 'file') {
+      enqueue({
+        kind: 'mkfile',
+        name: value,
+        refresh: 'remote',
+        key: opKey('remote', dest),
+        sudo: { kind: 'createFile', path: dest },
+        send: (sid, opId) => sftpCreateFile(sid, dest, opId)
+      });
+    } else if (p.kind === 'compress' && p.entries) {
+      const names = p.entries.map((e) => e.name);
+      enqueue({
+        kind: 'compress',
+        name: value,
+        refresh: 'remote',
+        key: opKey('remote', dest),
+        send: (sid, opId) => sftpCompress(sid, dir, names, dest, opId)
+      });
+    } else if (p.kind === 'rename' && p.target) {
+      const from = p.target.path;
       enqueue({
         kind: 'rename',
         refresh: 'remote',
@@ -1193,7 +1420,6 @@
         send: (sid, opId) => sftpRename(sid, from, dest, opId)
       });
     }
-    prompt = null;
   }
 
   function closePreview(): void {
@@ -1235,15 +1461,19 @@
         <SftpPane
           title={leftHost ? `${session.hostName} · 2` : 'Local'}
           pane={leftPane}
-          dragDirs={leftHost}
+          side="local"
+          showOwner={leftHost}
+          onShownChange={(shown) => keepMarks('local', shown)}
           onNavigate={(e) => navigate('local', e)}
+          onGoTo={(path) => goTo('local', path)}
+          historyKey={leftHost ? 'host' : 'local'}
           onToggleMark={(p) => toggleMark('local', p)}
           onSelectOnly={(p) => selectOnly('local', p)}
-          onSelectRange={(p) => selectRange('local', p)}
+          onSelectRange={(p, shown) => selectRange('local', p, shown)}
           onClearMarks={() => clearMarks('local')}
           onOpenFile={(e) => void openFile('local', e)}
-          onDragStart={(e) => startDrag('local', e)}
-          onDrop={(event) => dropOn('local', event)}
+          dropPlan={(source, dir, copy) => planDrop('local', source, dir, copy)}
+          onDropped={(dropped, dir, copy) => dropInto('local', dropped, dir, copy)}
           onEntryContextMenu={(e, event) => openEntryContextMenu('local', e, event)}
           onEmptyContextMenu={(event) => openEmptyContextMenu('local', event)}
           onPathContextMenu={(event) => openPathContextMenu('local', event)}
@@ -1274,12 +1504,35 @@
               <button
                 type="button"
                 class={toolBtn}
-                title="Upload marked files to the remote directory"
-                disabled={localMarkedFiles.length === 0}
+                title="Upload marked files and folders to the remote directory"
+                disabled={localUploads.length === 0}
                 onclick={upload}
               >
                 <Icon name="upload" size={13} />
                 Upload
+              </button>
+              <button type="button" class={toolBtn} title="New folder" aria-label="New local folder" onclick={() => openPrompt('mkdir', 'local')}>
+                <Icon name="plus" size={13} />
+              </button>
+              <button
+                type="button"
+                class={toolBtn}
+                title="Rename the marked entry"
+                aria-label="Rename local entry"
+                disabled={localUploads.length !== 1}
+                onclick={() => openPrompt('rename', 'local')}
+              >
+                <Icon name="edit" size={13} />
+              </button>
+              <button
+                type="button"
+                class={toolBtn}
+                title="Move marked entries to the trash"
+                aria-label="Move marked local entries to the trash"
+                disabled={localUploads.length === 0}
+                onclick={trashLocal}
+              >
+                <Icon name="trash" size={13} />
               </button>
             {/if}
             <button
@@ -1316,16 +1569,19 @@
 
       <SftpPane
         title={session.hostName}
+        side="remote"
         pane={view.remote}
-        dragDirs
         onNavigate={(e) => navigate('remote', e)}
+        onGoTo={(path) => goTo('remote', path)}
         onToggleMark={(p) => toggleMark('remote', p)}
         onSelectOnly={(p) => selectOnly('remote', p)}
-        onSelectRange={(p) => selectRange('remote', p)}
+        onSelectRange={(p, shown) => selectRange('remote', p, shown)}
+        onShownChange={(shown) => keepMarks('remote', shown)}
+        showOwner
         onClearMarks={() => clearMarks('remote')}
         onOpenFile={(e) => void openFile('remote', e)}
-        onDragStart={(e) => startDrag('remote', e)}
-        onDrop={(event) => dropOn('remote', event)}
+        dropPlan={(source, dir, copy) => planDrop('remote', source, dir, copy)}
+        onDropped={(dropped, dir, copy) => dropInto('remote', dropped, dir, copy)}
         onEntryContextMenu={(e, event) => openEntryContextMenu('remote', e, event)}
         onEmptyContextMenu={(event) => openEmptyContextMenu('remote', event)}
         onPathContextMenu={(event) => openPathContextMenu('remote', event)}
@@ -1445,10 +1701,20 @@
               <span>and {transfer.others} more</span>
             {/if}
           </span>
-          <span class="shrink-0 tabular-nums">
+          <span class="flex shrink-0 items-center gap-2 tabular-nums">
             {formatBytes(transfer.done)}{transfer.total > 0
               ? ` / ${formatBytes(transfer.total)}`
               : ''}
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-full border border-default px-2 py-0.5 text-xs text-muted transition hover:border-strong hover:text-fg
+                focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              title="Stop all transfers"
+              onclick={cancelTransfers}
+            >
+              <Icon name="stop" size={11} />
+              Cancel
+            </button>
           </span>
         </div>
         <div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-inset">
@@ -1526,7 +1792,17 @@
 {/if}
 
 {#if active && prompt}
-  <Modal label={prompt.kind === 'mkdir' ? 'New folder' : 'Rename'} onClose={() => (prompt = null)}>
+  {@const promptText = {
+    mkdir: { title: 'New folder', field: 'Folder name', submit: 'Create' },
+    file: { title: 'New file', field: 'File name', submit: 'Create' },
+    rename: { title: `Rename ${prompt.target?.name ?? ''}`, field: 'New name', submit: 'Rename' },
+    compress: {
+      title: prompt.entries?.length === 1 ? `Compress “${prompt.entries[0].name}”` : `Compress ${prompt.entries?.length ?? 0} items`,
+      field: 'Archive name',
+      submit: 'Compress'
+    }
+  }[prompt.kind]}
+  <Modal label={promptText.title} onClose={() => (prompt = null)}>
     <form
       onsubmit={(e) => {
         e.preventDefault();
@@ -1534,9 +1810,12 @@
       }}
     >
       <header class="border-b border-default px-5 py-3.5">
-        <h2 class="text-sm font-semibold">
-          {prompt.kind === 'mkdir' ? 'New folder' : `Rename ${prompt.target?.name ?? ''}`}
-        </h2>
+        <h2 class="text-sm font-semibold">{promptText.title}</h2>
+        {#if prompt.kind === 'compress'}
+          <p class="mt-1 text-xs text-faint">A gzipped tar archive, made on {session.hostName} in this folder.</p>
+        {:else if prompt.side === 'local'}
+          <p class="mt-1 text-xs text-faint">On this computer</p>
+        {/if}
       </header>
       <div class="px-5 py-4">
         <!-- svelte-ignore a11y_autofocus -->
@@ -1544,8 +1823,8 @@
           autofocus
           bind:value={prompt.value}
           class={field}
-          placeholder={prompt.kind === 'mkdir' ? 'Folder name' : 'New name'}
-          aria-label={prompt.kind === 'mkdir' ? 'Folder name' : 'New name'}
+          placeholder={promptText.field}
+          aria-label={promptText.field}
         />
       </div>
       <footer class="flex justify-end gap-2 border-t border-default px-5 py-3">
@@ -1561,7 +1840,7 @@
           class="rounded-full bg-accent px-5 py-2 text-sm font-medium text-accent-fg transition hover:opacity-90 disabled:opacity-50"
           disabled={!prompt.value.trim()}
         >
-          {prompt.kind === 'mkdir' ? 'Create' : 'Rename'}
+          {promptText.submit}
         </button>
       </footer>
     </form>
@@ -1680,12 +1959,121 @@
         Delete {count > 1 ? `${count} items` : `“${remoteMarked[0]?.name}”`}?
       </h2>
       <p class="text-sm text-muted">
-        This removes {count > 1 ? 'them' : 'it'} from {session.hostName}. There's no undo.
+        This removes {count > 1 ? 'them' : 'it'} from {session.hostName}{remoteMarked.some((e) => e.isDir)
+          ? ', folders with everything in them'
+          : ''}. There's no undo.
       </p>
       <div class="flex justify-end gap-2 pt-1">
         <Button variant="ghost" onclick={() => (deleteConfirm = false)}>Cancel</Button>
         <Button variant="primary" onclick={confirmRemove}>Delete</Button>
       </div>
     </div>
+  </Modal>
+{/if}
+
+{#if active && overwriteAsk}
+  {@const ask = overwriteAsk}
+  <Modal label="Replace existing" onClose={() => (overwriteAsk = null)}>
+    <div class="space-y-3 px-5 py-4">
+      <h2 class="text-sm font-semibold">
+        {ask.existing.length > 1 ? `${ask.existing.length} items are already there` : `“${ask.existing[0]}” is already there`}
+      </h2>
+      <p class="text-sm text-muted">
+        {ask.kind === 'upload' ? `In ${ask.destDir} on ${session.hostName}` : `In ${ask.destDir} on this computer`}. Overwriting
+        replaces files with the same name; a folder already there is merged into.
+      </p>
+      {#if ask.existing.length > 1}
+        <ul class="max-h-32 overflow-y-auto rounded-md bg-surface-inset px-3 py-2 font-mono text-xs text-muted">
+          {#each ask.existing as name (name)}<li class="truncate">{name}</li>{/each}
+        </ul>
+      {/if}
+      <div class="flex justify-end gap-2 pt-1">
+        <Button variant="ghost" onclick={() => (overwriteAsk = null)}>Cancel</Button>
+        {#if ask.entries.length > ask.existing.length}
+          <Button variant="ghost" onclick={() => answerOverwrite('skip')}>Skip existing</Button>
+        {/if}
+        <Button variant="primary" onclick={() => answerOverwrite('overwrite')}>Overwrite</Button>
+      </div>
+    </div>
+  </Modal>
+{/if}
+
+{#if active && chmodForm}
+  {@const form = chmodForm}
+  {@const valid = parseOctalMode(form.text) !== undefined}
+  <Modal label="Permissions" onClose={() => (chmodForm = null)}>
+    <form
+      onsubmit={(e) => {
+        e.preventDefault();
+        submitChmod();
+      }}
+    >
+      <header class="border-b border-default px-5 py-3.5">
+        <h2 class="text-sm font-semibold">
+          Permissions of {form.entries.length > 1 ? `${form.entries.length} items` : `“${form.entries[0].name}”`}
+        </h2>
+        {#if form.entries.length > 1}
+          <p class="mt-1 text-xs text-faint">All of them get the same mode. Folders' contents are left as they are.</p>
+        {/if}
+      </header>
+      <div class="space-y-4 px-5 py-4">
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-xs text-faint">
+              <th class="pb-1 text-left font-normal"></th>
+              <th class="pb-1 font-normal">Read</th>
+              <th class="pb-1 font-normal">Write</th>
+              <th class="pb-1 font-normal">Execute</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each [['Owner', 6], ['Group', 3], ['Others', 0]] as const as [who, shift] (who)}
+              <tr>
+                <td class="py-1 text-muted">{who}</td>
+                {#each [4, 2, 1] as const as bit (bit)}
+                  {@const flag = bit << shift}
+                  <td class="py-1 text-center">
+                    <input
+                      type="checkbox"
+                      class="h-4 w-4 accent-current"
+                      aria-label="{who} {bit === 4 ? 'read' : bit === 2 ? 'write' : 'execute'}"
+                      checked={(form.mode & flag) !== 0}
+                      onchange={() => toggleModeBit(flag)}
+                    />
+                  </td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+        <label class="flex items-center gap-3">
+          <span class="text-xs text-muted">Octal</span>
+          <input
+            value={form.text}
+            oninput={(event) => typeMode(event.currentTarget.value)}
+            class="w-24 rounded-lg bg-surface-inset px-3 py-2 font-mono text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            aria-label="Octal mode"
+            aria-invalid={!valid}
+          />
+          <span class="whitespace-nowrap font-mono text-xs text-faint">{formatMode(form.mode)}</span>
+        </label>
+      </div>
+      <footer class="flex justify-end gap-2 border-t border-default px-5 py-3">
+        <button
+          type="button"
+          class="rounded-full px-4 py-2 text-sm text-muted transition hover:bg-surface-inset hover:text-fg"
+          onclick={() => (chmodForm = null)}
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          class="rounded-full bg-accent px-5 py-2 text-sm font-medium text-accent-fg transition hover:opacity-90 disabled:opacity-50"
+          disabled={!valid}
+        >
+          Apply
+        </button>
+      </footer>
+    </form>
   </Modal>
 {/if}

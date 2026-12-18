@@ -1,10 +1,20 @@
-import { mkdir, open, readdir, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { SFTPWrapper } from 'ssh2';
 
 import type { Host } from './client.js';
 import { SshSession } from './session.js';
 import { isPermissionDenied, runSudo, sudoScript, type SudoOp, type SudoResult } from './sudo.js';
+import {
+  fastGet,
+  fastPut,
+  isCanceled,
+  planLocalFolder,
+  runFolderTransfer,
+  throttleProgress,
+  type FolderPlan,
+  type PlannedFile
+} from './sftpTransfer.js';
 
 /**
  * SFTP file manager operations. Ported from
@@ -20,6 +30,20 @@ export interface FileEntry {
   path: string;
   size: number;
   isDir: boolean;
+  /** Last modified, in ms since the epoch. */
+  mtime?: number;
+  /** Permission bits (`mode & 0o7777`). */
+  mode?: number;
+  /** The owning user's name (or uid, where the server gives no name). Remote only. */
+  owner?: string;
+}
+
+/** The owner column of an `ls -l`-style SFTP long name ("-rw-r--r-- 1 alice staff …"),
+ *  which is the only place SFTP v3 carries a user name; undefined when it doesn't
+ *  look like one. */
+export function ownerFromLongname(longname: string | undefined): string | undefined {
+  const fields = longname?.trim().split(/\s+/) ?? [];
+  return fields.length >= 8 && /^[-dlbcps]/.test(fields[0]) ? fields[2] : undefined;
 }
 
 /** Case-insensitive, accent-sensitive name order — what lowercasing both
@@ -79,28 +103,7 @@ export function copyCommand(from: string, to: string): string {
  *  host at disk speed, but a big folder can still take a while. */
 export const COPY_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 
-/** How often a running transfer reports progress, at most. */
-export const PROGRESS_INTERVAL_MS = 100;
-
-/**
- * Rate-limits a transfer's progress callback. `fastGet`/`fastPut` report
- * every 32 KiB block — some 30 000 calls for a 1 GiB file, each otherwise an
- * IPC event and a store update in the renderer — while a progress bar needs
- * a handful a second. The first report and the completing one always pass.
- */
-export function throttleProgress(
-  onProgress: (done: number, total: number) => void,
-  intervalMs: number = PROGRESS_INTERVAL_MS,
-  now: () => number = Date.now
-): (done: number, total: number) => void {
-  let last: number | undefined;
-  return (done, total) => {
-    const t = now();
-    if (last !== undefined && done < total && t - last < intervalMs) return;
-    last = t;
-    onProgress(done, total);
-  };
-}
+export { PROGRESS_INTERVAL_MS, throttleProgress } from './sftpTransfer.js';
 
 /** What a folder download walks: one entry of a remote listing. A symlink is
  *  reported as such (SFTP lists with lstat semantics), so the walk decides
@@ -111,18 +114,10 @@ export interface RemoteListing {
   size: number;
 }
 
-/** Everything a folder download fetches: the subfolders to create and the files to
- *  copy, each as path segments below the folder, plus the bytes in all. */
-export interface FolderPlan {
-  dirs: string[][];
-  files: { rel: string[]; remote: string; size: number }[];
-  total: number;
+/** A remote file of a folder download, with its path on the server. */
+export interface RemotePlannedFile extends PlannedFile {
+  remote: string;
 }
-
-/** Files fetched side by side in a folder download. Each one already runs
- *  `fastGet`'s parallel reads, so a few at once is enough to keep a folder of
- *  small files from waiting out one round trip after another. */
-export const FOLDER_DOWNLOAD_CONCURRENCY = 4;
 
 /** Whether `name` (from a remote listing) can be a single file or folder name on
  *  this computer — never a way to climb out of the destination folder. */
@@ -143,8 +138,8 @@ export async function planFolderDownload(
   list: (path: string) => Promise<RemoteListing[]>,
   statLink: (path: string) => Promise<{ isDir: boolean; isFile: boolean; size: number } | undefined>,
   platform: NodeJS.Platform = process.platform
-): Promise<FolderPlan> {
-  const plan: FolderPlan = { dirs: [], files: [], total: 0 };
+): Promise<FolderPlan<RemotePlannedFile>> {
+  const plan: FolderPlan<RemotePlannedFile> = { dirs: [], files: [], total: 0 };
   const walk = async (remote: string, rel: string[]): Promise<void> => {
     for (const entry of await list(remote)) {
       if (entry.name === '.' || entry.name === '..') continue;
@@ -168,6 +163,48 @@ export async function planFolderDownload(
   };
   await walk(root, []);
   return plan;
+}
+
+/** Remote deletes run side by side within one folder. */
+const DELETE_CONCURRENCY = 8;
+
+function isRootPath(path: string): boolean {
+  return path.replace(/\/+$/, '') === '';
+}
+
+/** The remote command behind `SftpManager.compress`: a gzipped tar of `names`, taken
+ *  from inside `dir` so the archive holds them by name, not by full path. */
+export function compressCommand(dir: string, names: string[], archive: string): string {
+  if (names.length === 0) throw new Error('nothing to compress');
+  for (const value of [dir, archive, ...names]) {
+    if (value.includes('\0')) throw new Error('Path contains null bytes');
+  }
+  if (names.some((n) => n === '' || n === '.' || n === '..' || n.includes('/'))) throw new Error('compress takes names in one folder');
+  return `cd -- ${shellQuote(dir)} && tar -czf ${shellQuote(archive)} -- ${names.map(shellQuote).join(' ')}`;
+}
+
+/** The archive types "Extract here" handles, by file name ending. */
+const ARCHIVE_SUFFIXES = ['.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tar.xz', '.txz', '.tar.zst', '.tar', '.zip'];
+
+/** The archive suffix of `name` (lower case), if it is one "Extract here" handles. */
+export function archiveSuffix(name: string): string | undefined {
+  const lower = name.toLowerCase();
+  return ARCHIVE_SUFFIXES.find((suffix) => lower.endsWith(suffix) && lower.length > suffix.length);
+}
+
+/** The remote command behind `SftpManager.extract`: makes `dest` (which must not exist
+ *  yet) and unpacks into it — `unzip` for a .zip, `tar` (which detects the compression)
+ *  for the rest. Both paths are absolute, so neither can read as an option. */
+export function extractCommand(archive: string, dest: string): string {
+  if (archive.includes('\0') || dest.includes('\0')) throw new Error('Path contains null bytes');
+  if (!archive.startsWith('/') || !dest.startsWith('/')) throw new Error('extract needs absolute paths');
+  const suffix = archiveSuffix(archive);
+  if (!suffix) throw new Error(`not an archive: ${archive}`);
+  const unpack =
+    suffix === '.zip'
+      ? `unzip -q ${shellQuote(archive)} -d ${shellQuote(dest)}`
+      : `tar -xf ${shellQuote(archive)} -C ${shellQuote(dest)}`;
+  return `mkdir -- ${shellQuote(dest)} && ${unpack}`;
 }
 
 export class SftpManager {
@@ -203,26 +240,49 @@ export class SftpManager {
 
     for (const entry of list) {
       const fullPath = path.endsWith('/') ? `${path}${entry.filename}` : `${path}/${entry.filename}`;
-      entries.push({ name: entry.filename, path: fullPath, size: entry.attrs.size, isDir: entry.attrs.isDirectory() });
+      entries.push({
+        name: entry.filename,
+        path: fullPath,
+        size: entry.attrs.size,
+        isDir: entry.attrs.isDirectory(),
+        mtime: entry.attrs.mtime * 1000,
+        mode: entry.attrs.mode & 0o7777,
+        owner: ownerFromLongname(entry.longname) ?? String(entry.attrs.uid)
+      });
     }
 
     sortEntries(entries);
     return entries;
   }
 
-  /** Downloads a remote file to `local`, reporting progress via `onProgress`. */
-  async download(remote: string, local: string, onProgress: (done: number, total: number) => void): Promise<void> {
+  /** Downloads a remote file to `local`, reporting progress via `onProgress`. Stopped
+   *  through `signal`, it rejects with `TransferCanceled` and removes the part written. */
+  async download(
+    remote: string,
+    local: string,
+    onProgress: (done: number, total: number) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
     guardTransferPaths(local, remote, 'destination');
-    await new Promise<void>((resolve, reject) => {
-      const report = throttleProgress(onProgress);
-      this.sftp.fastGet(remote, local, { step: (total, _nb, fsize) => report(total, fsize) }, (err) => (err ? reject(err) : resolve()));
-    });
+    try {
+      await fastGet(this.sftp, remote, local, throttleProgress(onProgress), signal);
+    } catch (err) {
+      if (isCanceled(err)) await rm(local, { force: true }).catch(() => {});
+      throw err;
+    }
   }
 
   /** Downloads the remote folder `remote` with everything below it into `local`
    *  (created if missing; files already there are overwritten, as a file download
-   *  does). Progress is reported across the whole folder: the bytes of every file. */
-  async downloadDir(remote: string, local: string, onProgress: (done: number, total: number) => void): Promise<void> {
+   *  does). Progress is reported across the whole folder: the bytes of every file.
+   *  Stopped through `signal`, the files already fetched stay; the one in flight is
+   *  removed. */
+  async downloadDir(
+    remote: string,
+    local: string,
+    onProgress: (done: number, total: number) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
     guardTransferPaths(local, remote, 'destination');
     const plan = await planFolderDownload(
       remote,
@@ -236,52 +296,23 @@ export class SftpManager {
     );
     await mkdir(local, { recursive: true });
     for (const dir of plan.dirs) await mkdir(join(local, ...dir), { recursive: true });
-
-    const report = throttleProgress(onProgress);
-    const inFlight = new Map<number, number>();
-    let finished = 0;
-    const emit = (): void => {
-      let done = finished;
-      for (const bytes of inFlight.values()) done += bytes;
-      report(Math.min(done, plan.total), plan.total);
-    };
-    emit();
-
-    let next = 0;
-    let failed = false;
-    const worker = async (): Promise<void> => {
-      while (!failed && next < plan.files.length) {
-        const index = next++;
-        const file = plan.files[index];
-        inFlight.set(index, 0);
+    await runFolderTransfer(
+      plan,
+      async (file, step) => {
+        const dest = join(local, ...file.rel);
         try {
-          await new Promise<void>((resolve, reject) => {
-            this.sftp.fastGet(
-              file.remote,
-              join(local, ...file.rel),
-              {
-                step: (got) => {
-                  inFlight.set(index, got);
-                  emit();
-                }
-              },
-              (err) => (err ? reject(err) : resolve())
-            );
-          });
+          await fastGet(this.sftp, file.remote, dest, (done) => step(done), signal);
         } catch (err) {
-          failed = true;
+          if (isCanceled(err)) await rm(dest, { force: true }).catch(() => {});
           throw err;
-        } finally {
-          inFlight.delete(index);
         }
-        finished += file.size;
-        emit();
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(FOLDER_DOWNLOAD_CONCURRENCY, plan.files.length) }, worker));
+      },
+      onProgress,
+      signal
+    );
   }
 
-  /** One remote listing as the folder walk needs it — kinds by lstat, no `..`. */
+  /** One remote listing as a folder walk needs it — kinds by lstat. */
   private async listRaw(path: string): Promise<RemoteListing[]> {
     const list = await new Promise<import('ssh2').FileEntryWithStats[]>((resolve, reject) => {
       this.sftp.readdir(path, (err, entries) => (err ? reject(err) : resolve(entries)));
@@ -299,28 +330,128 @@ export class SftpManager {
     }));
   }
 
-  /** Uploads a local file to `remote`, reporting progress via `onProgress`. */
-  async upload(local: string, remote: string, onProgress: (done: number, total: number) => void): Promise<void> {
+  /** Uploads a local file to `remote`, reporting progress via `onProgress`. Stopped
+   *  through `signal`, it rejects with `TransferCanceled` and removes the part written. */
+  async upload(
+    local: string,
+    remote: string,
+    onProgress: (done: number, total: number) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
     guardTransferPaths(local, remote, 'source');
-    await new Promise<void>((resolve, reject) => {
-      const report = throttleProgress(onProgress);
-      this.sftp.fastPut(local, remote, { step: (total, _nb, fsize) => report(total, fsize) }, (err) => (err ? reject(err) : resolve()));
-    });
+    try {
+      await fastPut(this.sftp, local, remote, throttleProgress(onProgress), signal);
+    } catch (err) {
+      if (isCanceled(err)) await this.unlinkQuietly(remote);
+      throw err;
+    }
   }
 
-  /** Deletes a remote file; falls back to removing an empty directory. */
-  async delete(path: string): Promise<void> {
+  /** Uploads the local folder `local` with everything below it to `remote` (created if
+   *  missing, merged into if it is there; files already there are overwritten, as a
+   *  file upload does). Progress across the whole folder, as for `downloadDir`. */
+  async uploadDir(
+    local: string,
+    remote: string,
+    onProgress: (done: number, total: number) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
+    guardTransferPaths(local, remote, 'source');
+    const plan = await planLocalFolder(local);
+    const remoteOf = (rel: string[]): string => [remote.replace(/\/+$/, ''), ...rel].join('/');
+    await this.ensureDir(remote);
+    for (const dir of plan.dirs) await this.ensureDir(remoteOf(dir));
+    await runFolderTransfer(
+      plan,
+      async (file, step) => {
+        const dest = remoteOf(file.rel);
+        try {
+          await fastPut(this.sftp, file.local, dest, (done) => step(done), signal);
+        } catch (err) {
+          if (isCanceled(err)) await this.unlinkQuietly(dest);
+          throw err;
+        }
+      },
+      onProgress,
+      signal
+    );
+  }
+
+  /** Whether `path` on this computer is a folder (a dropped path can be either). */
+  static async isLocalDir(path: string): Promise<boolean> {
+    return (await stat(path)).isDirectory();
+  }
+
+  /** Creates the remote folder `path` unless it is already there. */
+  private async ensureDir(path: string): Promise<void> {
     try {
-      await new Promise<void>((resolve, reject) => this.sftp.unlink(path, (err) => (err ? reject(err) : resolve())));
-    } catch (unlinkErr) {
-      try {
-        await new Promise<void>((resolve, reject) => this.sftp.rmdir(path, (err) => (err ? reject(err) : resolve())));
-      } catch (rmdirErr) {
-        // A file in a folder the user can't write fails the unlink as denied, and the
-        // rmdir then only as "not a directory" — report the reason that matters.
-        throw isPermissionDenied(unlinkErr) && !isPermissionDenied(rmdirErr) ? unlinkErr : rmdirErr;
-      }
+      await this.mkdir(path);
+    } catch (err) {
+      const isDir = await new Promise<boolean>((resolve) => this.sftp.stat(path, (e, attrs) => resolve(!e && attrs.isDirectory())));
+      if (!isDir) throw err;
     }
+  }
+
+  private unlinkQuietly(path: string): Promise<void> {
+    return new Promise((resolve) => this.sftp.unlink(path, () => resolve()));
+  }
+
+  /** Deletes a remote file, or a folder with everything in it. A symlink is removed
+   *  itself, never what it points to. Refuses `/`. */
+  async delete(path: string): Promise<void> {
+    if (isRootPath(path)) throw new Error('refusing to delete /');
+    const attrs = await new Promise<import('ssh2').Stats>((resolve, reject) =>
+      this.sftp.lstat(path, (err, a) => (err ? reject(err) : resolve(a)))
+    );
+    if (!attrs.isDirectory()) {
+      await new Promise<void>((resolve, reject) => this.sftp.unlink(path, (err) => (err ? reject(err) : resolve())));
+      return;
+    }
+    const children = (await this.listRaw(path)).filter((e) => e.name !== '.' && e.name !== '..');
+    // A few at a time: a folder of thousands of files otherwise waits out thousands of
+    // round trips one after another.
+    for (let i = 0; i < children.length; i += DELETE_CONCURRENCY) {
+      await Promise.all(
+        children.slice(i, i + DELETE_CONCURRENCY).map((child) => this.delete(path.endsWith('/') ? `${path}${child.name}` : `${path}/${child.name}`))
+      );
+    }
+    await new Promise<void>((resolve, reject) => this.sftp.rmdir(path, (err) => (err ? reject(err) : resolve())));
+  }
+
+  /** Creates an empty remote file; refuses one that is already there. */
+  async createFile(path: string): Promise<void> {
+    const handle = await new Promise<Buffer>((resolve, reject) =>
+      this.sftp.open(path, 'wx', (err, h) => (err ? reject(err) : resolve(h)))
+    );
+    await new Promise<void>((resolve) => this.sftp.close(handle, () => resolve()));
+  }
+
+  /** Sets a remote file's or folder's permission bits (`mode`, e.g. 0o755). */
+  async chmod(path: string, mode: number): Promise<void> {
+    if (!Number.isInteger(mode) || mode < 0 || mode > 0o7777) throw new Error(`invalid mode ${mode}`);
+    await new Promise<void>((resolve, reject) => this.sftp.chmod(path, mode, (err) => (err ? reject(err) : resolve())));
+  }
+
+  /** Packs `names` (entries of the remote folder `dir`) into the new archive `archive`
+   *  with `tar` on the host. Refuses to overwrite. */
+  async compress(dir: string, names: string[], archive: string): Promise<void> {
+    const command = compressCommand(dir, names, archive);
+    if (await this.exists(archive)) throw new Error(`${archive} already exists`);
+    const result = await this.sshSession.runShell(command, COPY_TIMEOUT_MS);
+    if (!result.ok) throw new Error(result.stderr?.trim() || result.error || 'compress failed');
+  }
+
+  /** Unpacks the remote archive `archive` into the new folder `dest` on the host —
+   *  never over what is already there. */
+  async extract(archive: string, dest: string): Promise<void> {
+    const command = extractCommand(archive, dest);
+    if (await this.exists(dest)) throw new Error(`${dest} already exists`);
+    const result = await this.sshSession.runShell(command, COPY_TIMEOUT_MS);
+    if (!result.ok) throw new Error(result.stderr?.trim() || result.error || 'extract failed');
+  }
+
+  private exists(path: string): Promise<boolean> {
+    return new Promise<boolean>((resolve) => this.sftp.lstat(path, (err) => resolve(!err)));
   }
 
   async mkdir(path: string): Promise<void> {
@@ -337,8 +468,7 @@ export class SftpManager {
    *  otherwise be replaced (a file) or get the copy nested inside it (a folder). */
   async copy(from: string, to: string): Promise<void> {
     const command = copyCommand(from, to);
-    const exists = await new Promise<boolean>((resolve) => this.sftp.lstat(to, (err) => resolve(!err)));
-    if (exists) throw new Error(`${to} already exists`);
+    if (await this.exists(to)) throw new Error(`${to} already exists`);
     const result = await this.sshSession.runShell(command, COPY_TIMEOUT_MS);
     if (!result.ok) throw new Error(result.stderr?.trim() || result.error || 'copy failed');
   }
@@ -442,15 +572,18 @@ export async function listLocalDir(path: string): Promise<FileEntry[]> {
       const entryPath = joinNative(path, dirent.name);
       const isDir = dirent.isDirectory();
       let size = 0;
-      if (!isDir) {
-        try {
-          size = (await stat(entryPath)).size;
-        } catch {
-          // Unreadable entry (permission, broken symlink target, race) — 0 is
-          // the same "unknown" the Rust source falls back to.
-        }
+      let mtime: number | undefined;
+      let mode: number | undefined;
+      try {
+        const info = await stat(entryPath);
+        if (!isDir) size = info.size;
+        mtime = info.mtimeMs;
+        mode = info.mode & 0o7777;
+      } catch {
+        // Unreadable entry (permission, broken symlink target, race) — 0 is
+        // the same "unknown" the Rust source falls back to.
       }
-      return { name: dirent.name, path: entryPath, size, isDir };
+      return { name: dirent.name, path: entryPath, size, isDir, mtime, mode };
     })
   );
   entries.push(...listed);
@@ -494,4 +627,15 @@ export async function writeLocalFile(path: string, content: string): Promise<voi
   } finally {
     await handle.close();
   }
+}
+
+/** Renames a local file or folder; refuses to replace one already at `to` (a plain
+ *  rename would, silently, for a file). */
+export async function renameLocal(from: string, to: string): Promise<void> {
+  const taken = await lstat(to).then(
+    () => true,
+    () => false
+  );
+  if (taken) throw new Error(`${to} already exists`);
+  await rename(from, to);
 }

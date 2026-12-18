@@ -29,6 +29,10 @@ export function describeSudoOp(op: SudoOpDto): { action: string; where: string }
       return { action: `Delete “${baseName(op.path)}”`, where: dirName(op.path) };
     case 'mkdir':
       return { action: `Create folder “${baseName(op.path)}”`, where: dirName(op.path) };
+    case 'createFile':
+      return { action: `Create file “${baseName(op.path)}”`, where: dirName(op.path) };
+    case 'chmod':
+      return { action: `Set permissions of “${baseName(op.path)}” to ${op.mode.toString(8).padStart(3, '0')}`, where: dirName(op.path) };
     case 'upload':
       return { action: `Upload “${baseName(op.remote)}”`, where: dirName(op.remote) };
     case 'write':

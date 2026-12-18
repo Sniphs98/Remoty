@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync, existsSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -88,17 +88,41 @@ describe('sudoScript, run by sh', () => {
     expect(readFileSync(join(dir, 'dst', 'f'), 'utf-8')).toBe('F');
   });
 
-  it('deletes a file or an empty folder, but not a full one', () => {
+  it('deletes a file, or a folder with everything in it, but not what a link points to', () => {
     writeFileSync(join(dir, 'f'), 'F');
-    mkdirSync(join(dir, 'empty'));
     mkdirSync(join(dir, 'full'));
     writeFileSync(join(dir, 'full', 'x'), 'x');
+    mkdirSync(join(dir, 'kept'));
+    writeFileSync(join(dir, 'kept', 'y'), 'y');
+    symlinkSync(join(dir, 'kept'), join(dir, 'link'));
     expect(run({ kind: 'delete', path: join(dir, 'f') }).ok).toBe(true);
-    expect(run({ kind: 'delete', path: join(dir, 'empty') }).ok).toBe(true);
-    expect(run({ kind: 'delete', path: join(dir, 'full') }).ok).toBe(false);
+    expect(run({ kind: 'delete', path: join(dir, 'full') }).ok).toBe(true);
+    expect(run({ kind: 'delete', path: join(dir, 'link') }).ok).toBe(true);
     expect(existsSync(join(dir, 'f'))).toBe(false);
-    expect(existsSync(join(dir, 'empty'))).toBe(false);
-    expect(existsSync(join(dir, 'full', 'x'))).toBe(true);
+    expect(existsSync(join(dir, 'full'))).toBe(false);
+    expect(existsSync(join(dir, 'link'))).toBe(false);
+    expect(existsSync(join(dir, 'kept', 'y'))).toBe(true);
+  });
+
+  it('refuses to delete /', () => {
+    expect(() => sudoScript({ kind: 'delete', path: '/' })).toThrow(/refusing/);
+    expect(() => sudoScript({ kind: 'delete', path: '//' })).toThrow(/refusing/);
+  });
+
+  it('creates an empty file, but not over an existing one', () => {
+    writeFileSync(join(dir, 'there'), 'keep');
+    expect(run({ kind: 'createFile', path: join(dir, 'new.txt') }).ok).toBe(true);
+    expect(readFileSync(join(dir, 'new.txt'), 'utf-8')).toBe('');
+    expect(run({ kind: 'createFile', path: join(dir, 'there') }).ok).toBe(false);
+    expect(readFileSync(join(dir, 'there'), 'utf-8')).toBe('keep');
+  });
+
+  it('sets permission bits', () => {
+    writeFileSync(join(dir, 'script.sh'), '');
+    expect(run({ kind: 'chmod', path: join(dir, 'script.sh'), mode: 0o750 }).ok).toBe(true);
+    // Windows (Git Bash's sh) keeps no Unix modes: the script runs, the bits aren't kept.
+    if (process.platform !== 'win32') expect(lstatSync(join(dir, 'script.sh')).mode & 0o7777).toBe(0o750);
+    expect(() => sudoScript({ kind: 'chmod', path: '/x', mode: 0o10000 })).toThrow(/invalid mode/);
   });
 
   it('creates a folder', () => {

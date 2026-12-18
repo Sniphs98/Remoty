@@ -4,8 +4,8 @@
 //
 // Both panes can be on the server (the left one then shows the same host), or the left
 // one is this computer. On the server a paste is a move (SFTP rename, any size, at once)
-// or a copy (`cp` on the host); between this computer and the server it's an upload (of
-// files) or a download (of files and whole folders), as dragging between them is.
+// or a copy (`cp` on the host); between this computer and the server it's an upload or a
+// download — of files and whole folders alike, as dragging between them is.
 
 export type PaneSide = 'local' | 'remote';
 
@@ -32,7 +32,6 @@ export function pastePlan(clip: FileClip | null, targetOnServer: boolean): Paste
     if (clip.mode === 'cut') return { kind: 'none', reason: 'Cut files can only be moved on the server — copy them to bring them here' };
     return { kind: 'download' };
   }
-  if (clip.entries.every((e) => e.isDir)) return { kind: 'none', reason: 'Only files go from this computer to the server, not folders' };
   return { kind: 'upload' };
 }
 
