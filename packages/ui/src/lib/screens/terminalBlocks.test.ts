@@ -98,6 +98,7 @@ describe('BlockTracker with shell integration', () => {
     const [block] = tracker.blocks;
     expect(tracker.blocks).toHaveLength(1);
     expect(block).toMatchObject({ command: 'make test', exitCode: 2, running: false });
+    expect(block.durationMs).toBeGreaterThanOrEqual(0);
     expect(tracker.output(block)).toBe('FAIL x');
     expect(tracker.range(block)).toEqual({ top: 0, commandBottom: 0, bottom: 1 });
   });

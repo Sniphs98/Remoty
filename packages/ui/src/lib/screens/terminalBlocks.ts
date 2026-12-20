@@ -44,6 +44,9 @@ export interface CommandBlock {
   end?: BlockMarker;
   /** Known with shell integration only. */
   exitCode?: number;
+  /** How long it ran, known with shell integration only (C to D). */
+  durationMs?: number;
+  readonly startedAt: number;
   running: boolean;
 }
 
@@ -89,7 +92,10 @@ export class BlockTracker {
   private prompt: { start: BlockMarker; inputLine?: number; promptLength?: number } | undefined;
   private readonly listeners = new Set<() => void>();
 
-  constructor(private readonly term: BlockTerminal) {}
+  constructor(
+    private readonly term: BlockTerminal,
+    private readonly now: () => number = Date.now
+  ) {}
 
   get blocks(): readonly CommandBlock[] {
     this.prune();
@@ -146,7 +152,13 @@ export class BlockTracker {
           prompt.start.dispose();
           return;
         }
-        this.push({ start: prompt.start, commandRows: Math.max(1, line - prompt.start.line), command, running: true });
+        this.push({
+          start: prompt.start,
+          commandRows: Math.max(1, line - prompt.start.line),
+          command,
+          startedAt: this.now(),
+          running: true
+        });
         break;
       }
       case 'D': {
@@ -154,6 +166,7 @@ export class BlockTracker {
         if (!last?.running) return;
         last.running = false;
         last.end = this.term.registerMarker(0);
+        last.durationMs = this.now() - last.startedAt;
         const code = Number(rest[0]);
         if (rest[0] !== undefined && rest[0] !== '' && Number.isFinite(code)) last.exitCode = code;
         this.changed();
@@ -176,7 +189,7 @@ export class BlockTracker {
     this.endRunning(top);
     const start = this.term.registerMarker(top - cursor);
     if (!start) return;
-    this.push({ start, commandRows: cursor - top + 1, command, running: true });
+    this.push({ start, commandRows: cursor - top + 1, command, startedAt: this.now(), running: true });
   }
 
   private push(block: Omit<CommandBlock, 'id'>): void {
@@ -228,6 +241,11 @@ export class BlockTracker {
     // block's last row, with nothing in it worth outlining — trim trailing blanks.
     while (bottom > commandBottom && !this.lineText(bottom).trim()) bottom--;
     return { top, commandBottom, bottom: Math.max(bottom, commandBottom) };
+  }
+
+  /** How many characters the block's first row holds (prompt and command). */
+  headerLength(block: CommandBlock): number {
+    return this.lineText(block.start.line).length;
   }
 
   output(block: CommandBlock): string {

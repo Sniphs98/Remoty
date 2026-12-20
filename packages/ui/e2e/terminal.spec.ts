@@ -604,25 +604,22 @@ test("when 1Password can't give a host's password, the tab asks for one — for 
 
 // Command blocks (terminalBlocks.ts): a shell with integration (OSC 133) marks where each
 // prompt, command line and output starts; hovering a block offers its actions.
-function shellSession(): string {
+/** A shell session with integration, in the pieces a shell would send them: the
+ *  prompt and command line, then (a moment later) the output and its exit status. */
+function shellSession(): string[] {
   const A = '\x1b]133;A\x07';
   const B = '\x1b]133;B\x07';
   const C = '\x1b]133;C\x07';
   const D = (n: number) => `\x1b]133;D;${n}\x07`;
   const prompt = (cmd: string) => `${A}\x1b[36m~/app\x1b[0m \x1b[35m❯\x1b[0m ${B}${cmd}\r\n${C}`;
-  return (
-    '\r\n' +
-    prompt('git status') +
-    'On branch main\r\nnothing to commit, working tree clean\r\n' +
-    D(0) +
-    prompt('npm test') +
+  return [
+    '\r\n' + prompt('git status'),
+    'On branch main\r\nnothing to commit, working tree clean\r\n' + D(0) + prompt('npm test'),
     '\r\n> app@1.0.0 test\r\n> vitest run\r\n\r\n \x1b[31mFAIL\x1b[0m  src/math.test.ts > adds\r\nAssertionError: expected 3 to be 4\r\n' +
-    D(1) +
-    prompt('ls') +
-    'README.md  package.json  src\r\n' +
-    D(0) +
-    `${A}\x1b[36m~/app\x1b[0m \x1b[35m❯\x1b[0m ${B}`
-  );
+      D(1) +
+      prompt('ls'),
+    'README.md  package.json  src\r\n' + D(0) + `${A}\x1b[36m~/app\x1b[0m \x1b[35m❯\x1b[0m ${B}`
+  ];
 }
 
 for (const engine of ['xterm', 'ghostty'] as const) {
@@ -632,9 +629,12 @@ for (const engine of ['xterm', 'ghostty'] as const) {
     await page.getByTitle('sh on web-1').click();
     await expect(page.locator('.terminal-host')).toBeVisible();
     await page.waitForTimeout(300);
-    await page.evaluate((text) => {
-      (window as unknown as { __sendToTerminal: (id: number, t: string) => void }).__sendToTerminal(1, text);
-    }, shellSession());
+    for (const piece of shellSession()) {
+      await page.evaluate((text) => {
+        (window as unknown as { __sendToTerminal: (id: number, t: string) => void }).__sendToTerminal(1, text);
+      }, piece);
+      await page.waitForTimeout(120);
+    }
 
     const blocks = page.getByTestId('command-block');
     await expect(blocks).toHaveCount(3);
@@ -646,7 +646,10 @@ for (const engine of ['xterm', 'ghostty'] as const) {
     const toolbar = page.getByTestId('block-toolbar');
     await expect(toolbar).toBeVisible();
     await expect(toolbar).toContainText('exit 1');
-    if (process.env.BLOCKS_SCREENSHOT) await page.screenshot({ path: `${process.env.BLOCKS_SCREENSHOT}-${engine}.png` });
+    if (process.env.BLOCKS_SCREENSHOT) {
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${process.env.BLOCKS_SCREENSHOT}-${engine}.png` });
+    }
 
     await toolbar.getByRole('button', { name: 'Copy output' }).click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('AssertionError: expected 3 to be 4');

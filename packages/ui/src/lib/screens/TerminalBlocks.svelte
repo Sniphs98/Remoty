@@ -5,6 +5,7 @@
   // canvas that lets the mouse through (selection, scrolling and mouse reporting stay
   // the terminal's); only the toolbar takes clicks.
   import { onMount } from 'svelte';
+  import { fly } from 'svelte/transition';
   import { Icon } from '$lib/theme';
   import type { EngineTerminal } from './terminalEngine';
   import type { BlockTracker, CommandBlock } from './terminalBlocks';
@@ -33,6 +34,12 @@
     height: number;
     /** The block's first row is on screen (else it started above the viewport). */
     headVisible: boolean;
+    /** Height of the command rows on screen (the block's header). */
+    headHeight: number;
+    /** The status chip fits on the first row, right of the command. */
+    metaFits: boolean;
+    /** The block ends on screen (else it runs on below the viewport). */
+    footVisible: boolean;
   }
 
   let layer: HTMLDivElement;
@@ -72,11 +79,15 @@
       if (range.bottom < first || range.top > last) continue;
       const top = Math.max(range.top, first);
       const bottom = Math.min(range.bottom, last);
+      const headRows = range.top >= first ? Math.min(range.commandBottom, last) - range.top + 1 : 0;
       next.push({
         block,
         top: geometry.top + (top - first) * geometry.cell,
         height: (bottom - top + 1) * geometry.cell,
-        headVisible: range.top >= first
+        headVisible: range.top >= first,
+        headHeight: headRows * geometry.cell,
+        metaFits: tracker.headerLength(block) < term.cols - 14,
+        footVisible: range.bottom <= last
       });
     }
     drawn = next;
@@ -103,6 +114,14 @@
 
   function onPointerLeave(): void {
     hoveredId = null;
+  }
+
+  function duration(ms: number | undefined): string {
+    if (ms === undefined) return '';
+    if (ms < 1000) return `${Math.max(1, Math.round(ms))} ms`;
+    if (ms < 10_000) return `${(ms / 1000).toFixed(1)} s`;
+    if (ms < 60_000) return `${Math.round(ms / 1000)} s`;
+    return `${Math.floor(ms / 60_000)} m ${Math.round((ms % 60_000) / 1000)} s`;
   }
 
   async function copy(kind: 'command' | 'output', text: string): Promise<void> {
@@ -136,7 +155,7 @@
   });
 
   const toolBtn =
-    'grid h-6 w-6 place-items-center rounded-full text-muted transition hover:bg-accent hover:text-accent-fg ' +
+    'grid h-6 w-6 place-items-center rounded-md text-muted transition hover:bg-[var(--surface-inset)] hover:text-fg ' +
     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus';
 </script>
 
@@ -144,31 +163,58 @@
   {#each drawn as d (d.block.id)}
     {@const hovered = hoveredId === d.block.id}
     {@const failed = d.block.exitCode !== undefined && d.block.exitCode !== 0}
+    {@const ok = d.block.exitCode === 0}
     <div
-      class="block-outline absolute"
+      class="block-card absolute"
       class:hovered
       class:failed
+      class:ok
       class:running={d.block.running}
-      class:head={d.headVisible}
-      style="top: {d.top}px; height: {d.height}px; left: {geometry.left - 6}px; width: {geometry.width + 10}px;"
+      class:open-top={!d.headVisible}
+      class:open-bottom={!d.footVisible}
+      style="top: {d.top + (d.headVisible ? 1 : 0)}px; height: {d.height - (d.headVisible ? 1 : 0) - (d.footVisible ? 1 : 0)}px; left: {geometry.left - 14}px; width: {geometry.width + 22}px;"
       data-testid="command-block"
       data-command={d.block.command}
-    ></div>
+    >
+      {#if d.headHeight > 0}
+        <div class="block-head" style="height: {d.headHeight + 2}px;"></div>
+      {/if}
+      <span class="block-status"></span>
+      {#if d.headVisible && d.metaFits && !hovered}
+        <span class="block-meta" style="height: {geometry.cell}px; right: {(d.top < 40 ? rightInset : 0) + 10}px;" transition:fly={{ x: 4, duration: 120 }}>
+          {#if d.block.running}
+            <span class="meta-spinner"></span>
+          {:else if failed}
+            <span class="meta-fail">exit {d.block.exitCode}</span>
+          {:else if ok}
+            <span class="meta-ok">✓</span>
+          {/if}
+          {#if d.block.durationMs !== undefined}<span>{duration(d.block.durationMs)}</span>{/if}
+        </span>
+      {/if}
+    </div>
     {#if hovered}
       <div
-        class="block-toolbar pointer-events-auto absolute flex items-center gap-0.5 rounded-full border border-default bg-surface-raised px-1 py-0.5 shadow-soft"
-        style="top: {Math.max(d.top - 13, 2)}px; right: {(d.top < 40 ? rightInset : 0) + 18}px;"
+        class="block-toolbar pointer-events-auto absolute flex items-center gap-0.5 rounded-lg border border-default bg-surface-raised p-0.5"
+        style="top: {Math.max(d.top + (d.headVisible ? geometry.cell / 2 - 15 : 4), 2)}px; right: {(d.top < 40 ? rightInset : 0) + 16}px;"
         role="toolbar"
         aria-label="Command actions"
         data-testid="block-toolbar"
+        transition:fly={{ y: -4, duration: 130 }}
       >
-        {#if d.block.exitCode !== undefined}
-          <span
-            class="px-1.5 font-mono text-[11px] {failed ? 'text-status-crit' : 'text-status-ok'}"
-            title={failed ? `Exited with status ${d.block.exitCode}` : 'Succeeded'}
-          >
-            {failed ? `exit ${d.block.exitCode}` : '✓'}
+        {#if d.block.exitCode !== undefined || d.block.durationMs !== undefined}
+          <span class="flex items-center gap-1.5 px-2 font-mono text-[11px] text-muted">
+            {#if d.block.exitCode !== undefined}
+              <span
+                class={failed ? 'text-status-crit' : 'text-status-ok'}
+                title={failed ? `Exited with status ${d.block.exitCode}` : 'Succeeded'}
+              >
+                {failed ? `exit ${d.block.exitCode}` : '✓'}
+              </span>
+            {/if}
+            {#if d.block.durationMs !== undefined}<span>{duration(d.block.durationMs)}</span>{/if}
           </span>
+          <span class="mx-0.5 h-4 w-px bg-[var(--border)]"></span>
         {/if}
         <button type="button" class={toolBtn} title="Copy command" aria-label="Copy command" onclick={() => void copy('command', d.block.command)}>
           <Icon name={copied === 'command' ? 'check' : 'copy'} size={13} />
@@ -185,9 +231,10 @@
         <button type="button" class={toolBtn} title="Run again" aria-label="Run again" onclick={() => onRerun(d.block.command)}>
           <Icon name="refresh" size={13} />
         </button>
+        <span class="mx-0.5 h-4 w-px bg-[var(--border)]"></span>
         <button
           type="button"
-          class={toolBtn}
+          class="{toolBtn} hover:!text-accent"
           title="Ask the AI about this"
           aria-label="Ask the AI about this"
           onclick={() => onAskAi(d.block, tracker.output(d.block))}
@@ -200,37 +247,109 @@
 </div>
 
 <style>
-  .block-outline {
-    border-radius: 6px;
-    transition: background-color 120ms ease, box-shadow 120ms ease;
+  /* Each command is a card. Terminal rows sit flush against each other, so the card is
+     drawn a pixel inside its rows: neighbouring cards show a hairline gap between them. */
+  .block-card {
+    --tone: var(--text);
+    --edge: color-mix(in srgb, var(--text) 9%, transparent);
+    box-sizing: border-box;
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--text) 2.5%, transparent);
+    overflow: hidden;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      box-shadow 140ms ease;
   }
-  /* A hairline above each command, where the previous one ended. */
-  .block-outline.head::before {
-    content: '';
+  .block-card.open-top {
+    border-top-color: transparent;
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+  .block-card.open-bottom {
+    border-bottom-color: transparent;
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  .block-card.ok {
+    --tone: var(--status-ok);
+  }
+  .block-card.failed {
+    --tone: var(--status-crit);
+    --edge: color-mix(in srgb, var(--status-crit) 30%, transparent);
+    background: color-mix(in srgb, var(--status-crit) 4%, transparent);
+  }
+  .block-card.running {
+    --tone: var(--accent);
+  }
+  .block-card.hovered {
+    --edge: color-mix(in srgb, var(--text) 22%, transparent);
+    background: color-mix(in srgb, var(--text) 5%, transparent);
+    box-shadow: var(--shadow-soft);
+  }
+  .block-card.failed.hovered {
+    --edge: color-mix(in srgb, var(--status-crit) 55%, transparent);
+    background: color-mix(in srgb, var(--status-crit) 7%, transparent);
+  }
+  /* The command line gets a slightly stronger band, like a card's title. */
+  .block-head {
+    position: absolute;
+    inset: -1px -1px auto -1px;
+    background: color-mix(in srgb, var(--text) 3.5%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--text) 6%, transparent);
+  }
+  /* The status stripe down the left edge: green, red, or the accent while running. */
+  .block-status {
     position: absolute;
     left: 0;
-    right: 0;
-    top: -1px;
-    height: 1px;
-    background: var(--border);
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: color-mix(in srgb, var(--tone) 45%, transparent);
   }
-  .block-outline.hovered {
-    background: color-mix(in srgb, var(--accent) 9%, transparent);
-    box-shadow: inset 2px 0 0 var(--accent);
+  .block-card.hovered .block-status,
+  .block-card.failed .block-status {
+    background: var(--tone);
   }
-  .block-outline.failed {
-    box-shadow: inset 2px 0 0 color-mix(in srgb, var(--status-crit) 55%, transparent);
+  .block-card.running .block-status {
+    animation: breathe 1.4s ease-in-out infinite;
   }
-  .block-outline.failed.hovered {
-    background: color-mix(in srgb, var(--status-crit) 9%, transparent);
-    box-shadow: inset 2px 0 0 var(--status-crit);
+  .block-meta {
+    position: absolute;
+    top: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: var(--text-faint);
   }
-  .block-outline.running.hovered {
-    animation: pulse 1.6s ease-in-out infinite;
+  .meta-ok {
+    color: var(--status-ok);
   }
-  @keyframes pulse {
+  .meta-fail {
+    color: var(--status-crit);
+  }
+  .meta-spinner {
+    width: 9px;
+    height: 9px;
+    border-radius: 9999px;
+    border: 1.5px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    border-top-color: var(--accent);
+    animation: spin 0.8s linear infinite;
+  }
+  .block-toolbar {
+    box-shadow: var(--shadow-soft);
+  }
+  @keyframes breathe {
     50% {
-      box-shadow: inset 2px 0 0 transparent;
+      opacity: 0.35;
+    }
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
     }
   }
 </style>
