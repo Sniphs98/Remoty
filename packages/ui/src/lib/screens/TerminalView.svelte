@@ -554,7 +554,7 @@
        handling lives in xterm; this only replaces the browser's context menu. -->
   <div
     class="h-full w-full"
-    style="padding: {$terminalBlocks ? '0.75rem 0.75rem 1rem 1.25rem' : '0.75rem 0.5rem 1rem'};"
+    style="padding: 0.75rem 0.5rem 1rem;"
     oncontextmenu={handleContextMenu}
   >
     <div bind:this={container} class="terminal-host h-full w-full" class:term-fade={scrolled}></div>

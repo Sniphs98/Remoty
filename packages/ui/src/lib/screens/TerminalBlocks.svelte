@@ -80,12 +80,14 @@
       const top = Math.max(range.top, first);
       const bottom = Math.min(range.bottom, last);
       const headRows = range.top >= first ? Math.min(range.commandBottom, last) - range.top + 1 : 0;
+      // Whole pixels at row boundaries, so lines and bands sit exactly between rows.
+      const y = (row: number) => Math.round(geometry.top + (row - first) * geometry.cell);
       next.push({
         block,
-        top: geometry.top + (top - first) * geometry.cell,
-        height: (bottom - top + 1) * geometry.cell,
+        top: y(top),
+        height: y(bottom + 1) - y(top),
         headVisible: range.top >= first,
-        headHeight: headRows * geometry.cell,
+        headHeight: headRows > 0 ? y(range.top + headRows) - y(range.top) : 0,
         metaFits: tracker.headerLength(block) < term.cols - 14,
         footVisible: range.bottom <= last
       });
@@ -164,24 +166,22 @@
     {@const hovered = hoveredId === d.block.id}
     {@const failed = d.block.exitCode !== undefined && d.block.exitCode !== 0}
     {@const ok = d.block.exitCode === 0}
+    <!-- The block spans exactly its rows and the terminal's width; its status stripe sits
+         in the padding left of the text, so nothing is drawn over a character. -->
     <div
-      class="block-card absolute"
+      class="block absolute"
       class:hovered
       class:failed
       class:ok
       class:running={d.block.running}
-      class:open-top={!d.headVisible}
-      class:open-bottom={!d.footVisible}
-      style="top: {d.top + (d.headVisible ? 1 : 0)}px; height: {d.height - (d.headVisible ? 1 : 0) - (d.footVisible ? 1 : 0)}px; left: {geometry.left - 14}px; width: {geometry.width + 22}px;"
+      class:head={d.headVisible}
+      style="top: {d.top}px; height: {d.height}px; left: {Math.round(geometry.left)}px; width: {Math.round(geometry.width)}px;"
       data-testid="command-block"
       data-command={d.block.command}
     >
-      {#if d.headHeight > 0}
-        <div class="block-head" style="height: {d.headHeight + 2}px;"></div>
-      {/if}
-      <span class="block-status"></span>
+      <span class="block-status" class:cut-top={!d.headVisible} class:cut-bottom={!d.footVisible}></span>
       {#if d.headVisible && d.metaFits && !hovered}
-        <span class="block-meta" style="height: {geometry.cell}px; right: {(d.top < 40 ? rightInset : 0) + 10}px;" transition:fly={{ x: 4, duration: 120 }}>
+        <span class="block-meta" style="height: {d.headHeight || geometry.cell}px; right: {(d.top < 40 ? rightInset : 0) + 4}px;">
           {#if d.block.running}
             <span class="meta-spinner"></span>
           {:else if failed}
@@ -196,7 +196,7 @@
     {#if hovered}
       <div
         class="block-toolbar pointer-events-auto absolute flex items-center gap-0.5 rounded-lg border border-default bg-surface-raised p-0.5"
-        style="top: {Math.max(d.top + (d.headVisible ? geometry.cell / 2 - 15 : 4), 2)}px; right: {(d.top < 40 ? rightInset : 0) + 16}px;"
+        style="top: {Math.max(Math.round(d.top + (d.headVisible ? geometry.cell / 2 : 0) - 15), 2)}px; right: {(d.top < 40 ? rightInset : 0) + 12}px;"
         role="toolbar"
         aria-label="Command actions"
         data-testid="block-toolbar"
@@ -247,72 +247,58 @@
 </div>
 
 <style>
-  /* Each command is a card. Terminal rows sit flush against each other, so the card is
-     drawn a pixel inside its rows: neighbouring cards show a hairline gap between them. */
-  .block-card {
-    --tone: var(--text);
-    --edge: color-mix(in srgb, var(--text) 9%, transparent);
-    box-sizing: border-box;
-    border: 1px solid var(--edge);
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--text) 2.5%, transparent);
-    overflow: hidden;
-    transition:
-      background-color 140ms ease,
-      border-color 140ms ease,
-      box-shadow 140ms ease;
+  .block {
+    --tone: var(--text-faint);
+    transition: background-color 120ms ease;
   }
-  .block-card.open-top {
-    border-top-color: transparent;
-    border-top-left-radius: 0;
-    border-top-right-radius: 0;
-  }
-  .block-card.open-bottom {
-    border-bottom-color: transparent;
-    border-bottom-left-radius: 0;
-    border-bottom-right-radius: 0;
-  }
-  .block-card.ok {
+  .block.ok {
     --tone: var(--status-ok);
   }
-  .block-card.failed {
+  .block.failed {
     --tone: var(--status-crit);
-    --edge: color-mix(in srgb, var(--status-crit) 30%, transparent);
-    background: color-mix(in srgb, var(--status-crit) 4%, transparent);
   }
-  .block-card.running {
+  .block.running {
     --tone: var(--accent);
   }
-  .block-card.hovered {
-    --edge: color-mix(in srgb, var(--text) 22%, transparent);
-    background: color-mix(in srgb, var(--text) 5%, transparent);
-    box-shadow: var(--shadow-soft);
-  }
-  .block-card.failed.hovered {
-    --edge: color-mix(in srgb, var(--status-crit) 55%, transparent);
-    background: color-mix(in srgb, var(--status-crit) 7%, transparent);
-  }
-  /* The command line gets a slightly stronger band, like a card's title. */
-  .block-head {
+  /* A hairline on the boundary between two commands, across the whole terminal. */
+  .block.head::before {
+    content: '';
     position: absolute;
-    inset: -1px -1px auto -1px;
-    background: color-mix(in srgb, var(--text) 3.5%, transparent);
-    border-bottom: 1px solid color-mix(in srgb, var(--text) 6%, transparent);
+    left: -2px;
+    right: 0;
+    top: 0;
+    height: 1px;
+    background: color-mix(in srgb, var(--text) 10%, transparent);
   }
-  /* The status stripe down the left edge: green, red, or the accent while running. */
+  .block.hovered {
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+  }
+  .block.failed.hovered {
+    background: color-mix(in srgb, var(--status-crit) 6%, transparent);
+  }
+  /* The status stripe, in the padding left of the text, a little shorter than the block so
+     neighbouring stripes don't run into each other. */
   .block-status {
     position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 3px;
-    background: color-mix(in srgb, var(--tone) 45%, transparent);
+    left: -6px;
+    width: 2px;
+    top: 3px;
+    bottom: 3px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--tone) 55%, transparent);
+    transition: background-color 120ms ease;
   }
-  .block-card.hovered .block-status,
-  .block-card.failed .block-status {
+  .block-status.cut-top {
+    top: 0;
+  }
+  .block-status.cut-bottom {
+    bottom: 0;
+  }
+  .block.hovered .block-status,
+  .block.failed .block-status {
     background: var(--tone);
   }
-  .block-card.running .block-status {
+  .block.running .block-status {
     animation: breathe 1.4s ease-in-out infinite;
   }
   .block-meta {
@@ -323,6 +309,7 @@
     gap: 6px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 11px;
+    line-height: 1;
     color: var(--text-faint);
   }
   .meta-ok {
