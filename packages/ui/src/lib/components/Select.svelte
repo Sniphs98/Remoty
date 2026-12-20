@@ -3,6 +3,8 @@
     value: string;
     label: string;
     disabled?: boolean;
+    /** A second, quieter line under the label in the open list. */
+    description?: string;
   }
 </script>
 
@@ -11,6 +13,7 @@
   // platform's own popup, so the open list looks the same on every OS and matches the
   // context menus. `class` styles the closed field (the same classes as an input
   // beside it); the list is drawn by ./ui/select.
+  import type { Snippet } from 'svelte';
   import * as S from './ui/select';
 
   let {
@@ -23,7 +26,9 @@
     contentClass = '',
     'aria-label': ariaLabel,
     id,
-    title
+    title,
+    leading,
+    align = 'start'
   }: {
     value: string;
     options: SelectOption[];
@@ -35,6 +40,9 @@
     'aria-label'?: string;
     id?: string;
     title?: string;
+    /** Drawn before the chosen label in the closed field (an icon, for a chip). */
+    leading?: Snippet;
+    align?: 'start' | 'end';
   } = $props();
 
   const selected = $derived(options.find((o) => o.value === value));
@@ -49,11 +57,18 @@
 >
   <!-- `data-value` carries the chosen value, as a native select's `value` did. -->
   <S.Trigger class={className} aria-label={ariaLabel} {id} {title} data-value={value}>
-    {selected?.label ?? placeholder}
+    {#if leading}<span class="inline-flex items-center gap-1.5">{@render leading()}{selected?.label ?? placeholder}</span>{:else}{selected?.label ?? placeholder}{/if}
   </S.Trigger>
-  <S.Content class={contentClass}>
+  <S.Content class={contentClass} {align}>
     {#each options as option (option.value)}
-      <S.Item value={option.value} label={option.label} disabled={option.disabled} />
+      {#if option.description}
+        <S.Item value={option.value} label={option.label} disabled={option.disabled}>
+          <span class="block truncate">{option.label}</span>
+          <span class="block whitespace-normal text-xs text-muted">{option.description}</span>
+        </S.Item>
+      {:else}
+        <S.Item value={option.value} label={option.label} disabled={option.disabled} />
+      {/if}
     {/each}
   </S.Content>
 </S.Root>

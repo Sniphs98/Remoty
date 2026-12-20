@@ -6,7 +6,7 @@
   // and an older one can be picked up again from the list at any time.
   import { onMount, tick } from 'svelte';
   import { Icon } from '$lib/theme';
-  import { events, type AiAutoApproveDto, type AiCommandDto, type AiEntryDto, type AiProblemDto, type AiShellContextDto } from '$lib/bindings';
+  import { events, type AiAutoApproveDto, type AiProviderDto, type AiSettingsDto, type AiCommandDto, type AiEntryDto, type AiProblemDto, type AiShellContextDto } from '$lib/bindings';
   import {
     aiCancel,
     aiContinue,
@@ -18,6 +18,7 @@
     aiReport,
     aiSend,
     aiSetAutoApprove,
+    aiSetProvider,
     aiSettings
   } from '$lib/ipc/commands';
   import { lastError } from '$lib/stores/notifications';
@@ -28,7 +29,8 @@
   import { relativeDay } from './aiText';
   import AiMarkdown from './AiMarkdown.svelte';
   import Select from '$lib/components/Select.svelte';
-  import { AUTO_APPROVE_HINT, AUTO_APPROVE_OPTIONS, nextToRunAlone } from './aiApproval';
+  import { AUTO_APPROVE_CHIP_OPTIONS, AUTO_APPROVE_HINT, nextToRunAlone } from './aiApproval';
+  import { providerOptions } from './aiProviders';
 
   let {
     hostKey,
@@ -67,6 +69,11 @@
   let scroller: HTMLDivElement | undefined = $state();
   let input: HTMLTextAreaElement | undefined = $state();
   let autoApprove = $state<AiAutoApproveDto>('off');
+  let settings = $state<AiSettingsDto | null>(null);
+  const SETTINGS_ITEM = '__settings';
+  // Picking "AI settings…" only opens them: redrawing the chip puts the model back.
+  let modelChipKey = $state(0);
+  const models = $derived(settings ? [...providerOptions(settings), { value: SETTINGS_ITEM, label: 'AI settings…', description: 'Add a provider or change the model.' }] : []);
   // Cards that came in while this panel was open. Only those may run by themselves: a
   // card left over from another day waits for a click.
   const live = new Set<string>();
@@ -86,11 +93,37 @@
     if (next && live.has(next.id) && !capturing && !running) void run(next);
   });
 
+  async function changeProvider(value: string): Promise<void> {
+    if (!settings) return;
+    if (value === SETTINGS_ITEM) {
+      modelChipKey++;
+      openAiSettings();
+      return;
+    }
+    try {
+      await aiSetProvider(value as AiProviderDto);
+      settings = { ...settings, provider: value as AiProviderDto };
+    } catch (e) {
+      error = message(e);
+    }
+  }
+
   async function changeAutoApprove(mode: string): Promise<void> {
     try {
       await aiSetAutoApprove(mode as AiAutoApproveDto);
     } catch (e) {
       error = message(e);
+    }
+  }
+
+  async function loadSettings(): Promise<void> {
+    try {
+      const s = await aiSettings();
+      if (!s) return;
+      settings = s;
+      autoApprove = s.autoApprove ?? 'off';
+    } catch {
+      // No Electron bridge (tests).
     }
   }
 
@@ -146,7 +179,9 @@
     events.aiEvent
       .listen(({ payload: e }) => {
         if (e.type === 'settings') {
-          autoApprove = e.autoApprove;
+          if (e.autoApprove) autoApprove = e.autoApprove;
+          // Settings saved elsewhere: the model names may have changed too.
+          void loadSettings();
           return;
         }
         if (e.type === 'problem') {
@@ -191,11 +226,7 @@
         // No Electron bridge (tests).
       });
 
-    void aiSettings()
-      .then((s) => (autoApprove = s?.autoApprove ?? 'off'))
-      .catch(() => {
-        // No Electron bridge (tests).
-      });
+    void loadSettings();
 
     void (async () => {
       await refreshList();
@@ -307,6 +338,10 @@
 
   const iconBtn =
     'grid h-7 w-7 place-items-center rounded-full text-muted transition hover:bg-surface-well hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus';
+  const chip =
+    'h-7 max-w-[11rem] rounded-full px-2.5 text-xs font-medium text-muted transition hover:bg-surface-inset hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus data-[state=open]:bg-surface-inset data-[state=open]:text-fg';
+  const sendBtn =
+    'grid h-7 w-7 place-items-center rounded-full bg-accent text-accent-fg transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus';
   const pill =
     'inline-flex items-center gap-1 rounded-full border border-default px-2.5 py-1 text-xs font-medium text-muted transition hover:border-strong hover:bg-accent hover:text-accent-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus';
 </script>
@@ -464,17 +499,6 @@
     </div>
 
     <div class="border-t border-default p-2">
-      <div class="mb-1.5 flex items-center gap-2 px-1 text-[11px] text-faint">
-        <span class="shrink-0">Run without asking:</span>
-        <Select
-          value={autoApprove}
-          options={AUTO_APPROVE_OPTIONS}
-          onValueChange={(v) => void changeAutoApprove(v)}
-          class="h-6 min-w-0 rounded-md border border-default bg-surface px-2 text-[11px] text-fg"
-          aria-label="Run commands without asking"
-          title={AUTO_APPROVE_HINT[autoApprove]}
-        />
-      </div>
       {#if problem}
         <div class="mb-1.5 flex items-center gap-2 px-1 text-[11px] text-faint">
           {#if problem.status === 'solved'}
@@ -488,27 +512,58 @@
           </span>
         </div>
       {/if}
-      <div class="flex items-end gap-1.5 rounded-xl bg-surface-well p-1.5 focus-within:ring-2 focus-within:ring-focus">
+      <!-- The composer: what to write, then who answers and what may run alone, as chips
+           in the same box (shadcn-svelte Selects), with send on the right. -->
+      <div class="rounded-xl border border-default bg-surface-well p-1.5 transition focus-within:border-strong focus-within:ring-2 focus-within:ring-focus">
         <textarea
           bind:this={input}
           bind:value={draft}
           onkeydown={onKeydown}
           rows="2"
           placeholder={problem ? 'Reply…' : 'Describe the problem…'}
-          class="max-h-40 min-h-[2.5rem] flex-1 resize-none bg-transparent px-1.5 py-1 text-sm text-fg outline-none placeholder:text-faint"
+          class="block max-h-40 min-h-[2.5rem] w-full resize-none bg-transparent px-1.5 py-1 text-sm text-fg outline-none placeholder:text-faint"
         ></textarea>
-        {#if running}
-          <button type="button" class={iconBtn} title="Stop" aria-label="Stop the answer" onclick={() => void stop()}><Icon name="stop" size={14} /></button>
-        {:else}
-          <button
-            type="button"
-            class="{iconBtn} disabled:opacity-40"
-            title="Send (Enter)"
-            aria-label="Send"
-            disabled={!draft.trim() || sending}
-            onclick={() => void send()}><Icon name="send" size={14} /></button
+        <div class="mt-1 flex items-center gap-1">
+          {#if settings}
+            {#key modelChipKey}
+            <Select
+              value={settings.provider}
+              options={models}
+              onValueChange={(v) => void changeProvider(v)}
+              class={chip}
+              contentClass="w-64"
+              aria-label="AI model"
+              title="Who answers from the next message on"
+            >
+              {#snippet leading()}<span class="text-accent"><Icon name="sparkle" size={12} /></span>{/snippet}
+            </Select>
+            {/key}
+          {/if}
+          <Select
+            value={autoApprove}
+            options={AUTO_APPROVE_CHIP_OPTIONS}
+            onValueChange={(v) => void changeAutoApprove(v)}
+            class="{chip} {autoApprove === 'off' ? '' : '!text-fg'}"
+            contentClass="w-64"
+            aria-label="Run commands without asking"
+            title={AUTO_APPROVE_HINT[autoApprove]}
           >
-        {/if}
+            {#snippet leading()}<span class={autoApprove === 'off' ? 'text-faint' : 'text-status-ok'}><Icon name="shield" size={12} /></span>{/snippet}
+          </Select>
+          <span class="flex-1"></span>
+          {#if running}
+            <button type="button" class={sendBtn} title="Stop" aria-label="Stop the answer" onclick={() => void stop()}><Icon name="stop" size={13} /></button>
+          {:else}
+            <button
+              type="button"
+              class="{sendBtn} disabled:opacity-40"
+              title="Send (Enter)"
+              aria-label="Send"
+              disabled={!draft.trim() || sending}
+              onclick={() => void send()}><Icon name="send" size={13} /></button
+            >
+          {/if}
+        </div>
       </div>
     </div>
   {/if}
