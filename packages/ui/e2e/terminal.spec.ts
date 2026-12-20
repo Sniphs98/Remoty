@@ -601,3 +601,65 @@ test("when 1Password can't give a host's password, the tab asks for one — for 
   await expect(page.getByRole('button', { name: 'vault · terminal', exact: true })).toHaveCount(1);
   expect(await page.evaluate(() => (window as unknown as { __oneTimePasswords: unknown[] }).__oneTimePasswords)).toEqual([null, 'typed-once']);
 });
+
+// Command blocks (terminalBlocks.ts): a shell with integration (OSC 133) marks where each
+// prompt, command line and output starts; hovering a block offers its actions.
+function shellSession(): string {
+  const A = '\x1b]133;A\x07';
+  const B = '\x1b]133;B\x07';
+  const C = '\x1b]133;C\x07';
+  const D = (n: number) => `\x1b]133;D;${n}\x07`;
+  const prompt = (cmd: string) => `${A}\x1b[36m~/app\x1b[0m \x1b[35m❯\x1b[0m ${B}${cmd}\r\n${C}`;
+  return (
+    '\r\n' +
+    prompt('git status') +
+    'On branch main\r\nnothing to commit, working tree clean\r\n' +
+    D(0) +
+    prompt('npm test') +
+    '\r\n> app@1.0.0 test\r\n> vitest run\r\n\r\n \x1b[31mFAIL\x1b[0m  src/math.test.ts > adds\r\nAssertionError: expected 3 to be 4\r\n' +
+    D(1) +
+    prompt('ls') +
+    'README.md  package.json  src\r\n' +
+    D(0) +
+    `${A}\x1b[36m~/app\x1b[0m \x1b[35m❯\x1b[0m ${B}`
+  );
+}
+
+for (const engine of ['xterm', 'ghostty'] as const) {
+  test(`commands show as blocks with actions on hover (${engine})`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await boot(page, { engine });
+    await page.getByTitle('sh on web-1').click();
+    await expect(page.locator('.terminal-host')).toBeVisible();
+    await page.waitForTimeout(300);
+    await page.evaluate((text) => {
+      (window as unknown as { __sendToTerminal: (id: number, t: string) => void }).__sendToTerminal(1, text);
+    }, shellSession());
+
+    const blocks = page.getByTestId('command-block');
+    await expect(blocks).toHaveCount(3);
+    await expect(blocks.nth(1)).toHaveAttribute('data-command', 'npm test');
+
+    const failed = blocks.nth(1);
+    const box = (await failed.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const toolbar = page.getByTestId('block-toolbar');
+    await expect(toolbar).toBeVisible();
+    await expect(toolbar).toContainText('exit 1');
+    if (process.env.BLOCKS_SCREENSHOT) await page.screenshot({ path: `${process.env.BLOCKS_SCREENSHOT}-${engine}.png` });
+
+    await toolbar.getByRole('button', { name: 'Copy output' }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('AssertionError: expected 3 to be 4');
+
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.evaluate(() => {
+      (window as unknown as { __terminalWrites: { text: string } }).__terminalWrites.text = '';
+    });
+    await toolbar.getByRole('button', { name: 'Run again' }).click();
+    await expect.poll(() => ptyWrites(page)).toContain('npm test\n');
+
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await toolbar.getByRole('button', { name: 'Ask the AI about this' }).click();
+    await expect(page.getByPlaceholder('Describe the problem…')).toHaveValue(/I ran `npm test` \(it exited with status 1\)/);
+  });
+}

@@ -37,7 +37,8 @@
     shell,
     runCommand,
     insertCommand,
-    onClose
+    onClose,
+    seed
   }: {
     hostKey: string;
     hostLabel: string;
@@ -48,6 +49,9 @@
     runCommand: (command: string, signal: AbortSignal) => Promise<CaptureResult>;
     insertCommand: (command: string) => void;
     onClose: () => void;
+    /** Text to put in the message box (a command block's "Ask the AI"); a new object
+     *  each time, so the same text can be put there twice. */
+    seed?: { text: string } | null;
   } = $props();
 
   let problems = $state<AiProblemDto[]>([]);
@@ -59,6 +63,14 @@
   let error = $state('');
   let view = $state<'chat' | 'list'>('chat');
   let draft = $state('');
+  $effect(() => {
+    if (!seed) return;
+    draft = seed.text;
+    requestAnimationFrame(() => {
+      input?.focus();
+      input?.setSelectionRange(draft.length, draft.length);
+    });
+  });
   let sending = $state(false);
   let capturing = $state<{ commandId: string; controller: AbortController } | null>(null);
   let renaming = $state(false);
