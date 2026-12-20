@@ -77,6 +77,36 @@ aufhören zu funktionieren; *Subscription* über die Codex-CLI ist der unterstü
   gegen nachgebaute Endpunkte (Anmeldung, Code-Tausch, Erneuern, Ablehnung, Nutzungslimit).
 
 
+## Stand der Umsetzung: Automatisch freigeben
+
+Damit man nicht für jedes `ls` und `systemctl status` klicken muss: *Settings → AI → Run commands without asking*
+und derselbe Schalter unten im AI-Panel (`autoApprove` in `ai.toml`, Standard `off`).
+
+| Modus | Was ohne Klick läuft |
+|---|---|
+| **Ask for every command** (`off`) | nichts — wie bisher |
+| **Run read-only commands** (`readOnly`) | Befehle, die nur lesen |
+| **Auto: AI checks the rest** (`auto`) | Lesebefehle, und kleine, leicht rückgängig zu machende Änderungen, die eine zweite AI-Anfrage als passend zur Aufgabe freigibt |
+
+- **„Nur lesen“ entscheidet eine lokale Positivliste** (`core/ai/readOnly.ts`), nicht das Modell: jedes Glied einer
+  Pipe oder Kette muss ein bekanntes Leseprogramm mit unschädlichen Argumenten sein (`ls`, `cat`, `grep`, `df`,
+  `systemctl status`, `journalctl` ohne `-f`/`--vacuum`, `docker ps/logs`, `git log/diff`, `nginx -t`, PowerShell-
+  `Get-*` …). Abgelehnt wird alles, was schreibt oder anderen Code startet: Umleitungen außer `2>/dev/null`/`2>&1`,
+  `$(…)`, Backticks, Variablen, Subshells, `&`, `find -exec/-delete`, `sed -i` bzw. `w`/`e`, `awk` mit `system()`
+  oder `>`, `sudo` mit Optionen außer `-n`, Programme aus fremden Ordnern (`./ls`), Globs bei Programmen, deren
+  Flags schreiben können. Was der Parser nicht sicher versteht — auch wenn bash und PowerShell eine Zeile
+  unterschiedlich lesen würden —, gilt als nicht nur lesend.
+- **Die Auto-Prüfung** (`core/ai/review.ts`) ist eine eigene Anfrage an denselben Anbieter. Sie sieht nur, was der
+  Nutzer selbst geschrieben hat, den Befehl und die Begründung der AI — **keine Terminal-Ausgabe** (dort könnte ein
+  Server, eine Log-Datei oder eine Webseite Anweisungen unterbringen). Sie antwortet `allow` oder `ask` mit Grund;
+  alles Unklare, ein Fehler oder ein Abbruch heißt `ask`. Die Token zählen zum Problem.
+- **Gefährlich bleibt gefährlich:** ein Befehl mit Risiko `danger` (lokale Regeln oder Modell) wird nie geprüft
+  und läuft nie von selbst.
+- **Reihenfolge:** Das Panel führt die Karten einer Antwort der Reihe nach aus und hält an der ersten, die einen
+  Klick braucht (oder noch geprüft wird). Karten aus einer früheren Sitzung laufen nie von selbst. Der Modus wird
+  beim Ausführen erneut geprüft: wer auf einen strengeren Modus schaltet, stoppt sofort, was vorher freigegeben war.
+- Die Karte zeigt, was entschieden wurde („Runs by itself“, „Auto-approved — Grund“, „Needs your click — Grund“).
+
 ## Ziel
 
 Heute läuft Fehlersuche mit AI meist so: Output im Terminal markieren → in ein Chat-Fenster kopieren →
@@ -521,9 +551,10 @@ disabledHosts = ["prod-db"]   # hier nie etwas senden
 ## Sicherheit & Datenschutz
 
 1. **Opt-in.** AI ist standardmäßig aus. Beim Aktivieren ein kurzer Hinweis, welche Daten wohin gehen.
-2. **Nie ohne Klick ausführen.** Jeder Befehl braucht *▶ Ausführen* vom Nutzer. *AI antwortet direkt auf
-   das Ergebnis* heißt nur: das Ergebnis geht an die AI — der nächste Befehl wartet wieder auf einen Klick.
-   Es gibt bewusst keinen „alles automatisch ausführen“-Modus.
+2. **Standardmäßig nie ohne Klick ausführen.** Jeder Befehl braucht *▶ Ausführen* vom Nutzer. *AI antwortet
+   direkt auf das Ergebnis* heißt nur: das Ergebnis geht an die AI — der nächste Befehl wartet wieder auf einen
+   Klick. Wer will, schaltet *Ohne Nachfrage ausführen* ein (s. *Automatisch freigeben*); einen Modus, der
+   wirklich alles ohne Prüfung ausführt, gibt es weiterhin nicht.
 3. **Risiko-Erkennung lokal, nicht nur durch das Modell:** eine einfache Regelliste markiert gefährliche
    Muster unabhängig von der Modell-Antwort (`rm -rf`, `mkfs`, `dd of=/dev/`, `chmod -R 777`,
    `> /etc/…`, `curl … | sh`, `DROP TABLE`, `shutdown`/`reboot`, `Remove-Item -Recurse -Force`).

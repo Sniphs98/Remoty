@@ -6,7 +6,7 @@
   // and an older one can be picked up again from the list at any time.
   import { onMount, tick } from 'svelte';
   import { Icon } from '$lib/theme';
-  import { events, type AiCommandDto, type AiEntryDto, type AiProblemDto, type AiShellContextDto } from '$lib/bindings';
+  import { events, type AiAutoApproveDto, type AiCommandDto, type AiEntryDto, type AiProblemDto, type AiShellContextDto } from '$lib/bindings';
   import {
     aiCancel,
     aiContinue,
@@ -16,7 +16,9 @@
     aiProblemUpdate,
     aiProblems,
     aiReport,
-    aiSend
+    aiSend,
+    aiSetAutoApprove,
+    aiSettings
   } from '$lib/ipc/commands';
   import { lastError } from '$lib/stores/notifications';
   import { openSettingsWindow } from '$lib/settingsWindow';
@@ -25,6 +27,8 @@
   import type { CaptureResult } from './aiCapture';
   import { relativeDay } from './aiText';
   import AiMarkdown from './AiMarkdown.svelte';
+  import Select from '$lib/components/Select.svelte';
+  import { AUTO_APPROVE_HINT, AUTO_APPROVE_OPTIONS, nextToRunAlone } from './aiApproval';
 
   let {
     hostKey,
@@ -62,6 +66,10 @@
   let resumedFrom = $state<number | null>(null);
   let scroller: HTMLDivElement | undefined = $state();
   let input: HTMLTextAreaElement | undefined = $state();
+  let autoApprove = $state<AiAutoApproveDto>('off');
+  // Cards that came in while this panel was open. Only those may run by themselves: a
+  // card left over from another day waits for a click.
+  const live = new Set<string>();
 
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
   const commandsOf = (entryId: string): AiCommandDto[] => commands.filter((c) => c.entryId === entryId && c.state !== 'invalid');
@@ -70,6 +78,21 @@
   // Results (or a message) the AI has not answered: after a failed request, or when it
   // shouldn't answer right after a command ran.
   const canContinue = $derived(!running && !!last && last.kind !== 'assistant' && pending.length === 0);
+  const autoNext = $derived(problem && problem.status === 'open' ? nextToRunAlone(commands, autoApprove, live) : undefined);
+
+  // Auto-approve: run the next card the engine marked as fine, one at a time, in order.
+  $effect(() => {
+    const next = autoNext;
+    if (next && live.has(next.id) && !capturing && !running) void run(next);
+  });
+
+  async function changeAutoApprove(mode: string): Promise<void> {
+    try {
+      await aiSetAutoApprove(mode as AiAutoApproveDto);
+    } catch (e) {
+      error = message(e);
+    }
+  }
 
   function openAiSettings(): void {
     void openSettingsWindow('ai').catch((e) => lastError.set(message(e)));
@@ -122,6 +145,10 @@
     let gone = false;
     events.aiEvent
       .listen(({ payload: e }) => {
+        if (e.type === 'settings') {
+          autoApprove = e.autoApprove;
+          return;
+        }
         if (e.type === 'problem') {
           if (e.problem.hostKey === hostKey) {
             problems = [e.problem, ...problems.filter((p) => p.id !== e.problem.id)].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -141,6 +168,7 @@
             void scrollDown();
             break;
           case 'entry':
+            for (const c of e.commands) live.add(c.id);
             if (!entries.some((x) => x.id === e.entry.id)) entries = [...entries, e.entry];
             commands = [...commands.filter((c) => !e.commands.some((n) => n.id === c.id)), ...e.commands];
             if (e.entry.kind === 'assistant') streamed = '';
@@ -159,6 +187,12 @@
         }
       })
       .then((u) => (gone ? u() : (off = u)))
+      .catch(() => {
+        // No Electron bridge (tests).
+      });
+
+    void aiSettings()
+      .then((s) => (autoApprove = s?.autoApprove ?? 'off'))
       .catch(() => {
         // No Electron bridge (tests).
       });
@@ -208,6 +242,8 @@
 
   async function run(c: AiCommandDto): Promise<void> {
     if (capturing || !problem) return;
+    // Once started, by a click or by itself, a card never runs by itself again.
+    live.delete(c.id);
     const controller = new AbortController();
     capturing = { commandId: c.id, controller };
     const problemId = problem.id;
@@ -354,8 +390,11 @@
           <p class="text-fg">What are you trying to fix on {hostLabel}?</p>
           <p class="text-xs">
             The AI proposes commands as cards. <span class="text-fg">Run</span> types one into this terminal and sends its
-            output back — nothing runs without your click.
+            output back{autoApprove === 'off' ? ' — nothing runs without your click.' : '.'}
           </p>
+          {#if autoApprove !== 'off'}
+            <p class="text-xs">{AUTO_APPROVE_HINT[autoApprove]}</p>
+          {/if}
         </div>
       {/if}
       {#if resumedFrom}
@@ -425,6 +464,17 @@
     </div>
 
     <div class="border-t border-default p-2">
+      <div class="mb-1.5 flex items-center gap-2 px-1 text-[11px] text-faint">
+        <span class="shrink-0">Run without asking:</span>
+        <Select
+          value={autoApprove}
+          options={AUTO_APPROVE_OPTIONS}
+          onValueChange={(v) => void changeAutoApprove(v)}
+          class="h-6 min-w-0 rounded-md border border-default bg-surface px-2 text-[11px] text-fg"
+          aria-label="Run commands without asking"
+          title={AUTO_APPROVE_HINT[autoApprove]}
+        />
+      </div>
       {#if problem}
         <div class="mb-1.5 flex items-center gap-2 px-1 text-[11px] text-faint">
           {#if problem.status === 'solved'}

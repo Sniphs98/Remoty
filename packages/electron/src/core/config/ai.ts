@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { parse, stringify } from 'smol-toml';
 
 import type { ChatgptLogin } from '../ai/chatgptAuth.js';
-import type { AiProviderId } from '../ai/types.js';
+import { AUTO_APPROVE_MODES, type AiProviderId, type AutoApproveMode } from '../ai/types.js';
 import { readSecretCached } from '../secrets/onePassword.js';
 import { appConfigDir } from './platform.js';
 import { getSecretCipher } from './secretCipher.js';
@@ -46,6 +46,8 @@ export interface AiSettings {
   replyToResult: boolean;
   /** Per command: longer output keeps its first and last lines. */
   maxOutputLines: number;
+  /** Which proposed commands run without a click (`AutoApproveMode`). */
+  autoApprove: AutoApproveMode;
   anthropic: AiProviderSettings;
   openai: AiProviderSettings;
   'claude-cli': AiProviderSettings;
@@ -57,6 +59,7 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   provider: 'anthropic',
   replyToResult: true,
   maxOutputLines: 200,
+  autoApprove: 'off',
   anthropic: {},
   openai: {},
   'claude-cli': {},
@@ -111,6 +114,10 @@ function providerTo(s: AiProviderSettings): Record<string, unknown> {
   return out;
 }
 
+export function isAutoApproveMode(value: unknown): value is AutoApproveMode {
+  return AUTO_APPROVE_MODES.includes(value as AutoApproveMode);
+}
+
 export function isAiProvider(value: unknown): value is AiProviderId {
   return AI_PROVIDERS.includes(value as AiProviderId);
 }
@@ -123,6 +130,7 @@ export async function loadAiSettings(): Promise<AiSettings> {
     provider: isAiProvider(raw.provider) ? raw.provider : DEFAULT_AI_SETTINGS.provider,
     replyToResult: typeof raw.replyToResult === 'boolean' ? raw.replyToResult : DEFAULT_AI_SETTINGS.replyToResult,
     maxOutputLines: Number.isFinite(lines) && lines >= 20 ? Math.floor(lines) : DEFAULT_AI_SETTINGS.maxOutputLines,
+    autoApprove: isAutoApproveMode(raw.autoApprove) ? raw.autoApprove : DEFAULT_AI_SETTINGS.autoApprove,
     anthropic: providerFrom(raw.anthropic),
     openai: providerFrom(raw.openai),
     'claude-cli': providerFrom(raw['claude-cli']),
@@ -137,6 +145,7 @@ export async function saveAiSettings(settings: AiSettings): Promise<void> {
     provider: settings.provider,
     replyToResult: settings.replyToResult,
     maxOutputLines: settings.maxOutputLines,
+    autoApprove: settings.autoApprove,
     anthropic: providerTo(settings.anthropic),
     openai: providerTo(settings.openai),
     'claude-cli': providerTo(settings['claude-cli']),

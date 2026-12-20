@@ -5,7 +5,7 @@ import initSqlJs, { type Database, type SqlValue } from 'sql.js';
 
 import type { SecretCipher } from '../config/secretCipher.js';
 import type { CliSession } from './backend.js';
-import type { CliProviderId, Command, Entry, EntryBody, Problem } from './types.js';
+import type { Approval, CliProviderId, Command, Entry, EntryBody, Problem } from './types.js';
 
 /**
  * `ai.sqlite`: the AI helper's problems, their transcripts and the commands proposed in
@@ -55,7 +55,9 @@ CREATE TABLE IF NOT EXISTS commands (
   output TEXT,
   omitted_lines INTEGER,
   note TEXT,
-  ran_at INTEGER
+  ran_at INTEGER,
+  approval TEXT,
+  approval_note TEXT
 );
 CREATE INDEX IF NOT EXISTS commands_by_entry ON commands(entry_id);
 CREATE TABLE IF NOT EXISTS cli_sessions (
@@ -113,9 +115,21 @@ function toCommand(r: Row): Command {
     output: optStr(r.output),
     omittedLines: optNum(r.omitted_lines),
     note: optStr(r.note),
-    ranAt: optNum(r.ran_at)
+    ranAt: optNum(r.ran_at),
+    ...(isApproval(r.approval) ? { approval: r.approval } : {}),
+    ...(r.approval_note != null ? { approvalNote: String(r.approval_note) } : {})
   };
 }
+
+function isApproval(v: SqlValue): v is Approval {
+  return v === 'readOnly' || v === 'reviewed' || v === 'checking' || v === 'ask';
+}
+
+/** Columns added after the first release, for databases made before them. */
+const ADDED_COLUMNS: { table: string; column: string; type: string }[] = [
+  { table: 'commands', column: 'approval', type: 'TEXT' },
+  { table: 'commands', column: 'approval_note', type: 'TEXT' }
+];
 
 function wasmBinary(): ArrayBuffer {
   const bytes = readFileSync(require.resolve('sql.js/dist/sql-wasm.wasm'));
@@ -148,6 +162,11 @@ export class AiStore {
     const db = new SQL.Database(bytes);
     db.run('PRAGMA foreign_keys = ON;');
     db.run(SCHEMA);
+    for (const { table, column, type } of ADDED_COLUMNS) {
+      const res = db.exec(`PRAGMA table_info(${table})`);
+      const names = res[0]?.values.map((row) => String(row[1])) ?? [];
+      if (!names.includes(column)) db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
     return new AiStore(db, file, cipher);
   }
 
@@ -308,8 +327,8 @@ export class AiStore {
   addCommand(c: Omit<Command, 'id'>): Command {
     const id = randomUUID();
     this.run(
-      `INSERT INTO commands (id, problem_id, entry_id, call_id, command, explanation, risk, state, output, omitted_lines, note, ran_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO commands (id, problem_id, entry_id, call_id, command, explanation, risk, state, output, omitted_lines, note, ran_at, approval, approval_note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         c.problemId,
@@ -322,7 +341,9 @@ export class AiStore {
         c.output ?? null,
         c.omittedLines ?? null,
         c.note ?? null,
-        c.ranAt ?? null
+        c.ranAt ?? null,
+        c.approval ?? null,
+        c.approvalNote ?? null
       ]
     );
     return { ...c, id };
@@ -350,6 +371,10 @@ export class AiStore {
       patch.ranAt ?? null,
       id
     ]);
+  }
+
+  setApproval(id: string, approval: Approval, note?: string): void {
+    this.run('UPDATE commands SET approval = ?, approval_note = ? WHERE id = ?', [approval, note ?? null, id]);
   }
 
   // ── CLI sessions ────────────────────────────────────────────────────────────

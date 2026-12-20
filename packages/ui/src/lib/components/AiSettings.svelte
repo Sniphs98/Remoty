@@ -12,9 +12,11 @@
   import OnePasswordToggle from './OnePasswordToggle.svelte';
   import OnePasswordCliHint from './OnePasswordCliHint.svelte';
   import Switch from './Switch.svelte';
+  import Select from './Select.svelte';
+  import { AUTO_APPROVE_OPTIONS, AUTO_APPROVE_HINT } from '$lib/screens/aiApproval';
   import { aiChatgptCancelLogin, aiChatgptLogin, aiChatgptLogout, aiCliStatus, aiSaveSettings, aiSettings, aiTest } from '$lib/ipc/commands';
   import { openExternal } from '$lib/ipc/openExternal';
-  import type { AiChatgptAccountDto, AiCliProviderDto, AiCliStatusDto, AiProviderDto } from '$lib/bindings';
+  import type { AiAutoApproveDto, AiChatgptAccountDto, AiCliProviderDto, AiCliStatusDto, AiProviderDto } from '$lib/bindings';
 
   type Form = { hasKey: boolean; from1P: boolean; keyRef: string; key: string; model: string; defaultModel: string; path: string };
   const empty = (defaultModel: string): Form => ({ hasKey: false, from1P: false, keyRef: '', key: '', model: '', defaultModel, path: '' });
@@ -56,6 +58,7 @@
   let loaded = $state(false);
   let provider = $state<AiProviderDto>('anthropic');
   let replyToResult = $state(true);
+  let autoApprove = $state<AiAutoApproveDto>('off');
   let forms = $state<Record<AiProviderDto, Form>>({
     anthropic: empty('claude-opus-5-5'),
     openai: empty('gpt-5.5'),
@@ -96,6 +99,7 @@
       const s = await aiSettings();
       provider = s.provider;
       replyToResult = s.replyToResult;
+      autoApprove = s.autoApprove ?? 'off';
       for (const id of ALL) {
         const p = s[id];
         if (!p) continue;
@@ -130,7 +134,7 @@
     saving = true;
     status = { kind: 'idle' };
     try {
-      await aiSaveSettings({ provider, replyToResult, ...Object.fromEntries(ALL.map((id) => [id, input(id)])) });
+      await aiSaveSettings({ provider, replyToResult, autoApprove, ...Object.fromEntries(ALL.map((id) => [id, input(id)])) });
       for (const id of ALL) {
         const f = forms[id];
         if (!f.from1P && f.key) f.hasKey = true;
@@ -360,6 +364,18 @@
           Off: the output waits on the card until you write something or press Continue.
         </p>
       </div>
+    </div>
+
+    <div class="space-y-1 pt-1">
+      <label for="ai-auto-approve" class="text-sm">Run commands without asking</label>
+      <Select
+        id="ai-auto-approve"
+        bind:value={autoApprove}
+        options={AUTO_APPROVE_OPTIONS}
+        class={field}
+        aria-label="Run commands without asking"
+      />
+      <p class="text-xs text-muted">{AUTO_APPROVE_HINT[autoApprove]}</p>
     </div>
 
     <div class="flex flex-wrap items-center gap-2 pt-1">

@@ -11,12 +11,13 @@ import { codexCliBackend, codexCliStatus } from '../core/ai/codexCli.js';
 import { AiEngine, entryView, errorMessage, problemView, type EngineEvent, type EntryView, type ProblemView } from '../core/ai/engine.js';
 import { openaiBackend } from '../core/ai/openai.js';
 import { AiStore } from '../core/ai/store.js';
-import { type AiProviderId, type Command, type CommandReport, type ProblemStatus, type ShellContext, usesApiKey } from '../core/ai/types.js';
+import { type AiProviderId, type AutoApproveMode, type Command, type CommandReport, type ProblemStatus, type ShellContext, usesApiKey } from '../core/ai/types.js';
 import {
   AI_PROVIDERS,
   DEFAULT_MODELS,
   type AiSettings,
   isAiProvider,
+  isAutoApproveMode,
   loadAiSettings,
   modelFor,
   resolveAiKey,
@@ -50,6 +51,7 @@ export interface AiSettingsDto {
   provider: AiProviderId;
   replyToResult: boolean;
   maxOutputLines: number;
+  autoApprove: AutoApproveMode;
   anthropic: AiProviderSettingsDto;
   openai: AiProviderSettingsDto;
   'claude-cli': AiProviderSettingsDto;
@@ -73,6 +75,8 @@ export interface AiSettingsInputDto {
   provider: AiProviderId;
   replyToResult: boolean;
   maxOutputLines?: number;
+  /** Omitted keeps the current mode. */
+  autoApprove?: AutoApproveMode;
   anthropic?: AiProviderSettingsInputDto;
   openai?: AiProviderSettingsInputDto;
   'claude-cli'?: AiProviderSettingsInputDto;
@@ -146,6 +150,7 @@ function settingsDto(s: AiSettings): AiSettingsDto {
     provider: s.provider,
     replyToResult: s.replyToResult,
     maxOutputLines: s.maxOutputLines,
+    autoApprove: s.autoApprove,
     anthropic: provider('anthropic'),
     openai: provider('openai'),
     'claude-cli': provider('claude-cli'),
@@ -208,8 +213,23 @@ export function registerAiIpc(ipcMain: IpcMain, state: GuiState): void {
         provider: isAiProvider(input.provider) ? input.provider : current.provider,
         replyToResult: Boolean(input.replyToResult),
         maxOutputLines: Number.isFinite(lines) && lines >= 20 ? Math.floor(lines) : current.maxOutputLines,
+        autoApprove: isAutoApproveMode(input.autoApprove) ? input.autoApprove : current.autoApprove,
         ...(Object.fromEntries(AI_PROVIDERS.map((id) => [id, applyProvider(current[id], input[id])])) as Pick<AiSettings, AiProviderId>)
       });
+      if (isAutoApproveMode(input.autoApprove) && input.autoApprove !== current.autoApprove) {
+        state.emit('ai-event', { type: 'settings', autoApprove: input.autoApprove } satisfies EngineEvent);
+      }
+    })
+  );
+
+  // The AI panel's own switch for auto-approve; changes nothing else.
+  ipcMain.handle(
+    'ai_set_auto_approve',
+    handle(async (mode: AutoApproveMode) => {
+      if (!isAutoApproveMode(mode)) throw new Error('unknown auto-approve mode');
+      const current = await loadAiSettings();
+      await saveAiSettings({ ...current, autoApprove: mode });
+      state.emit('ai-event', { type: 'settings', autoApprove: mode } satisfies EngineEvent);
     })
   );
 
