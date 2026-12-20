@@ -27,13 +27,15 @@
   import { chunkBytes, typedCommandLine } from './terminalInput';
   import { shellQuote } from './shellQuote';
   import { copySelection, isCopyChord, isMacPlatform, isPasteChord, pasteFromClipboard } from './terminalClipboard';
-  import { terminalCopyOnSelect, terminalEngine, terminalGpu, terminalRightClick } from '$lib/stores/terminalPrefs';
+  import { terminalBlocks, terminalCopyOnSelect, terminalEngine, terminalGpu, terminalRightClick } from '$lib/stores/terminalPrefs';
   import ContextMenu, { type ContextMenuItem } from '$lib/components/ContextMenu.svelte';
   import { Channel, type TerminalBytes, type AiShellContextDto } from '$lib/bindings';
   import { metrics } from '$lib/stores/metrics';
   import { services } from '$lib/stores/services';
   import AiPanel from './AiPanel.svelte';
   import { runAndCapture, type CaptureResult } from './aiCapture';
+  import { BlockTracker, type CommandBlock } from './terminalBlocks';
+  import TerminalBlocks from './TerminalBlocks.svelte';
 
   let { session, active }: { session: Session; active: boolean } = $props();
 
@@ -293,6 +295,28 @@
     return done;
   }
 
+  // Command blocks (terminalBlocks.ts): each command and its output, with actions on hover.
+  let blocks = $state.raw<{ tracker: BlockTracker; term: EngineTerminal; host: HTMLElement } | undefined>();
+  let aiSeed = $state<{ text: string } | null>(null);
+
+  function rerunBlock(command: string): void {
+    if (termId == null) return;
+    sendInput(ENCODER.encode(typedCommandLine(command)));
+    term?.focus();
+  }
+
+  /** Opens the AI helper with the command and its output in the message box. */
+  function askAiAboutBlock(block: CommandBlock, output: string): void {
+    const MAX = 4000;
+    const clipped = output.length > MAX ? `…${output.slice(-MAX)}` : output;
+    const status = block.exitCode === undefined ? '' : block.exitCode === 0 ? ' (it succeeded)' : ` (it exited with status ${block.exitCode})`;
+    const fence = '```';
+    aiSeed = {
+      text: `I ran \`${block.command}\`${status}. What does this tell me?\n\n${fence}\n${clipped || '(no output)'}\n${fence}`
+    };
+    aiOpen = true;
+  }
+
   /** Puts a command on the prompt without running it, to edit first. */
   function aiInsert(command: string): void {
     if (!term) return;
@@ -391,6 +415,10 @@
       term.open(container);
       gpuUnsub = handle.followGpu(terminalGpu);
       term.onScroll(syncScrolled);
+      // Before any output is written, so the shell's first marks are seen.
+      const tracker = new BlockTracker(term);
+      handle.onShellMark((payload) => tracker.mark(payload));
+      blocks = { tracker, term, host: container };
 
       // The #1 theme-regression guard (§5.1): push the matching theme to this
       // terminal — including already-open ones — whenever the store flips.
@@ -453,7 +481,10 @@
       // (e.g. legacy mouse reporting) that must go byte-for-byte, not re-encoded.
       term.attachCustomKeyEventHandler(handleClipboardKey);
       term.onSelectionChange(handleSelectionChange);
-      term.onData((data) => sendInput(ENCODER.encode(data)));
+      term.onData((data) => {
+        blocks?.tracker.input(data);
+        sendInput(ENCODER.encode(data));
+      });
       term.onBinary((data) => sendInput(Uint8Array.from(data, (ch) => ch.charCodeAt(0) & 0xff)));
 
       resizeObserver = new ResizeObserver(() => scheduleFit());
@@ -489,6 +520,7 @@
     themeUnsub?.();
     gpuUnsub?.();
     resizeObserver?.disconnect();
+    blocks?.tracker.dispose();
     // Idempotent: a remote-exit teardown already dropped this id backend-side (§3.4).
     if (termId != null) void terminalClose(termId).catch(() => {});
     term?.dispose();
@@ -526,6 +558,16 @@
     oncontextmenu={handleContextMenu}
   >
     <div bind:this={container} class="terminal-host h-full w-full" class:term-fade={scrolled}></div>
+    {#if ready && blocks && $terminalBlocks}
+      <TerminalBlocks
+        term={blocks.term}
+        tracker={blocks.tracker}
+        host={blocks.host}
+        rightInset={kex ? 88 : 44}
+        onRerun={rerunBlock}
+        onAskAi={askAiAboutBlock}
+      />
+    {/if}
   </div>
 
   {#if ready && kex}
@@ -652,6 +694,7 @@
         runCommand={aiRun}
         insertCommand={aiInsert}
         onClose={toggleAi}
+        seed={aiSeed}
       />
     </div>
   {/if}
