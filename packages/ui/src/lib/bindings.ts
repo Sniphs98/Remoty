@@ -271,6 +271,10 @@ export const commands = {
   async aiSetAutoApprove(mode: AiAutoApproveDto): Promise<Result<null, CommandError>> {
     return call('ai_set_auto_approve', mode);
   },
+  /** The AI panel's model chip: which provider answers from the next message on. */
+  async aiSetProvider(provider: AiProviderDto): Promise<Result<null, CommandError>> {
+    return call('ai_set_provider', provider);
+  },
   /** Checks the provider's key and model (a CLI: that it is signed in); resolves to the
    *  model's name. */
   async aiTest(provider?: AiProviderDto): Promise<Result<string, CommandError>> {
@@ -1101,7 +1105,7 @@ export type AiEvent =
   | { type: 'problem'; problem: AiProblemDto }
   | { type: 'turnEnd'; problemId: string }
   | { type: 'error'; problemId: string; message: string }
-  | { type: 'settings'; autoApprove: AiAutoApproveDto };
+  | { type: 'settings'; autoApprove?: AiAutoApproveDto; provider?: AiProviderDto };
 
 export type Result<T, E> = { status: 'ok'; data: T } | { status: 'error'; error: E };
 

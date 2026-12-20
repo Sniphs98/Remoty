@@ -8,11 +8,12 @@ export const AUTO_APPROVE_OPTIONS: { value: AiAutoApproveDto; label: string }[] 
   { value: 'auto', label: 'Auto: AI checks the rest' }
 ];
 
-export const AUTO_APPROVE_SHORT: Record<AiAutoApproveDto, string> = {
-  off: 'Ask every time',
-  readOnly: 'Read-only runs',
-  auto: 'Auto'
-};
+/** The panel's chip: a short label, and what it means in the open list. */
+export const AUTO_APPROVE_CHIP_OPTIONS: { value: AiAutoApproveDto; label: string; description: string }[] = [
+  { value: 'off', label: 'Ask every time', description: 'Every command waits for your click.' },
+  { value: 'readOnly', label: 'Read-only runs', description: 'Commands that only look run by themselves.' },
+  { value: 'auto', label: 'Auto', description: 'Also small changes an AI check finds fit your request. Dangerous ones always ask.' }
+];
 
 export const AUTO_APPROVE_HINT: Record<AiAutoApproveDto, string> = {
   off: 'Every command waits for your click on Run.',

@@ -216,9 +216,12 @@ export function registerAiIpc(ipcMain: IpcMain, state: GuiState): void {
         autoApprove: isAutoApproveMode(input.autoApprove) ? input.autoApprove : current.autoApprove,
         ...(Object.fromEntries(AI_PROVIDERS.map((id) => [id, applyProvider(current[id], input[id])])) as Pick<AiSettings, AiProviderId>)
       });
-      if (isAutoApproveMode(input.autoApprove) && input.autoApprove !== current.autoApprove) {
-        state.emit('ai-event', { type: 'settings', autoApprove: input.autoApprove } satisfies EngineEvent);
-      }
+      // Open AI panels follow what Settings chose.
+      state.emit('ai-event', {
+        type: 'settings',
+        autoApprove: isAutoApproveMode(input.autoApprove) ? input.autoApprove : current.autoApprove,
+        provider: isAiProvider(input.provider) ? input.provider : current.provider
+      } satisfies EngineEvent);
     })
   );
 
@@ -230,6 +233,17 @@ export function registerAiIpc(ipcMain: IpcMain, state: GuiState): void {
       const current = await loadAiSettings();
       await saveAiSettings({ ...current, autoApprove: mode });
       state.emit('ai-event', { type: 'settings', autoApprove: mode } satisfies EngineEvent);
+    })
+  );
+
+  // The AI panel's model chip; changes nothing else.
+  ipcMain.handle(
+    'ai_set_provider',
+    handle(async (provider: AiProviderId) => {
+      if (!isAiProvider(provider)) throw new Error('unknown AI provider');
+      const current = await loadAiSettings();
+      await saveAiSettings({ ...current, provider });
+      state.emit('ai-event', { type: 'settings', provider } satisfies EngineEvent);
     })
   );
 

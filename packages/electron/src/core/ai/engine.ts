@@ -32,8 +32,8 @@ export type EngineEvent =
   | { type: 'problem'; problem: ProblemView }
   | { type: 'turnEnd'; problemId: string }
   | { type: 'error'; problemId: string; message: string }
-  /** The auto-approve mode changed (from Settings or another AI panel). */
-  | { type: 'settings'; autoApprove: AutoApproveMode };
+  /** Settings the AI panels show changed (from Settings or another panel). */
+  | { type: 'settings'; autoApprove?: AutoApproveMode; provider?: AiProviderId };
 
 export interface EngineDeps {
   store: AiStore;

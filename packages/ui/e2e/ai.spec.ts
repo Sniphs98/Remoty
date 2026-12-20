@@ -89,7 +89,20 @@ async function boot(page: Page, opts: { risk?: string; answer?: string; approval
             case 'ai_problems':
               return Promise.resolve([]);
             case 'ai_settings':
-              return Promise.resolve({ autoApprove });
+              return Promise.resolve({
+                provider: 'anthropic',
+                replyToResult: true,
+                maxOutputLines: 200,
+                autoApprove,
+                anthropic: { hasKey: true, defaultModel: 'claude-opus-5-5' },
+                openai: { hasKey: false, defaultModel: 'gpt-5.5' },
+                'claude-cli': { hasKey: false, defaultModel: '', model: 'opus' },
+                'codex-cli': { hasKey: false, defaultModel: '' },
+                chatgpt: { hasKey: false, defaultModel: 'gpt-5.5' }
+              });
+            case 'ai_set_provider':
+              setTimeout(() => ai({ type: 'settings', provider: args[0] }), 0);
+              return Promise.resolve(null);
             case 'ai_set_auto_approve':
               aiModes.push(args[0]);
               setTimeout(() => ai({ type: 'settings', autoApprove: args[0] }), 0);
@@ -187,7 +200,7 @@ test('with auto-approve, a read-only command runs by itself and its output goes 
   await boot(page, { approval: 'readOnly', autoApprove: 'readOnly' });
   await page.getByRole('button', { name: 'Open the AI helper' }).click();
   const panel = page.getByTestId('ai-panel');
-  await expect(panel.getByRole('combobox', { name: 'Run commands without asking' })).toContainText('Run read-only commands');
+  await expect(panel.getByRole('combobox', { name: 'Run commands without asking' })).toContainText('Read-only runs');
 
   await panel.getByPlaceholder('Describe the problem…').fill('nginx does not start');
   await page.keyboard.press('Enter');
@@ -212,8 +225,15 @@ test('a card the auto check left for the user waits for a click, and the mode ca
   expect(await page.evaluate(() => (window as unknown as Win).__aiReports)).toEqual([]);
 
   await panel.getByRole('combobox', { name: 'Run commands without asking' }).click();
-  await page.getByRole('option', { name: 'Ask for every command' }).click();
+  await page.getByRole('option', { name: /^Ask every time/ }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as Win).__aiModes)).toEqual(['off']);
+
+  // Who answers is picked in the same box.
+  const model = panel.getByRole('combobox', { name: 'AI model' });
+  await expect(model).toContainText('Claude · Opus 5.5');
+  await model.click();
+  await expect(page.getByRole('option', { name: /Claude · opus/ })).toBeVisible();
+  await expect(page.getByRole('option', { name: /AI settings/ })).toBeVisible();
 });
 
 test('hovering an answer shows copy buttons, for a code block and for the whole answer', async ({ page }) => {

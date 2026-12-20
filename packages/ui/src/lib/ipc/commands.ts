@@ -507,6 +507,7 @@ async function unwrap<T>(p: Promise<{ status: 'ok'; data: T } | { status: 'error
 export const aiSettings = (): Promise<AiSettingsDto> => unwrap(commands.aiSettings());
 export const aiSaveSettings = (input: AiSettingsInputDto): Promise<null> => unwrap(commands.aiSaveSettings(input));
 export const aiSetAutoApprove = (mode: AiAutoApproveDto): Promise<null> => unwrap(commands.aiSetAutoApprove(mode));
+export const aiSetProvider = (provider: AiProviderDto): Promise<null> => unwrap(commands.aiSetProvider(provider));
 export const aiTest = (provider?: AiProviderDto): Promise<string> => unwrap(commands.aiTest(provider));
 export const aiChatgptLogin = (): Promise<AiChatgptAccountDto> => unwrap(commands.aiChatgptLogin());
 export const aiChatgptCancelLogin = (): Promise<null> => unwrap(commands.aiChatgptCancelLogin());
