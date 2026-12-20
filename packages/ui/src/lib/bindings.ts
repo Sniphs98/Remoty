@@ -267,6 +267,10 @@ export const commands = {
   async aiSaveSettings(input: AiSettingsInputDto): Promise<Result<null, CommandError>> {
     return call('ai_save_settings', input);
   },
+  /** The AI panel's switch: which proposed commands run without a click. */
+  async aiSetAutoApprove(mode: AiAutoApproveDto): Promise<Result<null, CommandError>> {
+    return call('ai_set_auto_approve', mode);
+  },
   /** Checks the provider's key and model (a CLI: that it is signed in); resolves to the
    *  model's name. */
   async aiTest(provider?: AiProviderDto): Promise<Result<string, CommandError>> {
@@ -998,6 +1002,12 @@ export type AiProviderDto = 'anthropic' | 'openai' | 'claude-cli' | 'codex-cli' 
 export type AiCliProviderDto = 'claude-cli' | 'codex-cli';
 export type AiCliStatusDto = { installed: boolean; path?: string; version?: string; loggedIn: boolean; detail?: string };
 export type AiRiskDto = 'safe' | 'caution' | 'danger';
+/** Which proposed commands run without a click: none, those that only read, or also
+ *  small changes the auto check finds fit what the user asked for. Danger always asks. */
+export type AiAutoApproveDto = 'off' | 'readOnly' | 'auto';
+/** `readOnly`/`reviewed`: may run by itself; `checking`: the auto check is on it;
+ *  `ask`: waits for a click. Unset when auto-approve was off. */
+export type AiApprovalDto = 'readOnly' | 'reviewed' | 'checking' | 'ask';
 export type AiProblemStatusDto = 'open' | 'solved';
 /** `defaultModel` empty: the CLI picks. `path`: where a CLI was configured to be. */
 export type AiProviderSettingsDto = {
@@ -1015,6 +1025,7 @@ export type AiSettingsDto = {
   /** After a proposed command ran, its output goes to the model straight away. */
   replyToResult: boolean;
   maxOutputLines: number;
+  autoApprove: AiAutoApproveDto;
   anthropic: AiProviderSettingsDto;
   openai: AiProviderSettingsDto;
   'claude-cli': AiProviderSettingsDto;
@@ -1026,6 +1037,7 @@ export type AiSettingsInputDto = {
   provider: AiProviderDto;
   replyToResult: boolean;
   maxOutputLines?: number;
+  autoApprove?: AiAutoApproveDto;
   anthropic?: AiProviderSettingsInputDto;
   openai?: AiProviderSettingsInputDto;
   'claude-cli'?: AiProviderSettingsInputDto;
@@ -1075,6 +1087,8 @@ export type AiCommandDto = {
   omittedLines?: number;
   note?: string;
   ranAt?: number;
+  approval?: AiApprovalDto;
+  approvalNote?: string;
 };
 export type AiProblemDetailDto = { problem: AiProblemDto; entries: AiEntryDto[]; commands: AiCommandDto[]; running: boolean };
 export type AiCommandReportDto = { state: 'ran' | 'skipped'; output?: string; note?: string };
@@ -1086,7 +1100,8 @@ export type AiEvent =
   | { type: 'command'; problemId: string; command: AiCommandDto }
   | { type: 'problem'; problem: AiProblemDto }
   | { type: 'turnEnd'; problemId: string }
-  | { type: 'error'; problemId: string; message: string };
+  | { type: 'error'; problemId: string; message: string }
+  | { type: 'settings'; autoApprove: AiAutoApproveDto };
 
 export type Result<T, E> = { status: 'ok'; data: T } | { status: 'error'; error: E };
 

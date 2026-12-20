@@ -84,6 +84,19 @@ export type Entry = EntryBody & { id: string; problemId: string; seq: number; cr
 
 export type CommandState = 'proposed' | 'ran' | 'skipped' | 'invalid';
 
+/** Which proposed commands may run without a click (Settings → AI, and the AI panel):
+ *  `off` asks for every one; `readOnly` runs commands that only read (`readOnly.ts`);
+ *  `auto` also lets the auto check (`review.ts`) wave through small changes that fit
+ *  what the user asked for. A dangerous command always asks. */
+export type AutoApproveMode = 'off' | 'readOnly' | 'auto';
+
+export const AUTO_APPROVE_MODES: readonly AutoApproveMode[] = ['off', 'readOnly', 'auto'];
+
+/** What the engine decided about running a proposed command unasked: `readOnly` and
+ *  `reviewed` may run by themselves (the renderer checks the mode again), `checking`
+ *  waits for the auto check, `ask` waits for a click. */
+export type Approval = 'readOnly' | 'reviewed' | 'checking' | 'ask';
+
 export interface Command {
   id: string;
   problemId: string;
@@ -99,6 +112,10 @@ export interface Command {
   omittedLines?: number;
   note?: string;
   ranAt?: number;
+  /** Unset when auto-approve was off as it was proposed. */
+  approval?: Approval;
+  /** Why (the auto check's reason, or what the rules saw). */
+  approvalNote?: string;
 }
 
 /** What the renderer reports after running (or not running) a proposed command. */

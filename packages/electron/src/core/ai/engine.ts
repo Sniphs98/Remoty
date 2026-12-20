@@ -6,10 +6,12 @@ import type { AiBackend } from './backend.js';
 import { shortenOutput } from './history.js';
 import { maskSecrets } from './mask.js';
 import { NEW_SESSION_NOTE, systemPrompt } from './prompt.js';
+import { isReadOnly } from './readOnly.js';
+import { reviewCommand } from './review.js';
 import { isRisk, localRisk, maxRisk } from './risk.js';
 import type { AiStore } from './store.js';
 import { decodeLiteralUnicodeEscapes } from './unicodeEscapes.js';
-import { type AiProviderId, type Command, type CommandOutcome, type CommandReport, type Entry, isCliProvider, type Problem, type ShellContext, usesApiKey } from './types.js';
+import { type AiProviderId, type Approval, type AutoApproveMode, type Command, type CommandOutcome, type Risk, type CommandReport, type Entry, isCliProvider, type Problem, type ShellContext, usesApiKey } from './types.js';
 
 /**
  * Runs the AI helper's conversations: stores what the user writes, asks the provider,
@@ -29,7 +31,9 @@ export type EngineEvent =
   | { type: 'command'; problemId: string; command: Command }
   | { type: 'problem'; problem: ProblemView }
   | { type: 'turnEnd'; problemId: string }
-  | { type: 'error'; problemId: string; message: string };
+  | { type: 'error'; problemId: string; message: string }
+  /** The auto-approve mode changed (from Settings or another AI panel). */
+  | { type: 'settings'; autoApprove: AutoApproveMode };
 
 export interface EngineDeps {
   store: AiStore;
@@ -84,8 +88,18 @@ export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** Whether a fresh command may skip the click, before any auto check. */
+export function initialApproval(mode: AutoApproveMode, command: string, risk: Risk): { approval: Approval; note?: string } | undefined {
+  if (mode === 'off') return undefined;
+  if (risk === 'danger') return { approval: 'ask', note: 'Dangerous: always asks.' };
+  if (isReadOnly(command)) return { approval: 'readOnly', note: 'Only reads.' };
+  return mode === 'auto' ? { approval: 'checking' } : { approval: 'ask', note: 'Changes something.' };
+}
+
 export class AiEngine {
   private readonly running = new Map<string, AbortController>();
+  /** Auto checks under way, per problem. */
+  private readonly reviewing = new Map<string, AbortController>();
 
   constructor(private readonly deps: EngineDeps) {}
 
@@ -168,10 +182,12 @@ export class AiEngine {
 
   cancel(problemId: string): void {
     this.running.get(problemId)?.abort();
+    this.reviewing.get(problemId)?.abort();
   }
 
   cancelAll(): void {
     for (const controller of this.running.values()) controller.abort();
+    for (const controller of this.reviewing.values()) controller.abort();
   }
 
   private requireProblem(problemId: string): Problem {
@@ -249,26 +265,81 @@ export class AiEngine {
         const input = call.input as { command?: unknown; explanation?: unknown; risk?: unknown } | undefined;
         const command = typeof input?.command === 'string' ? input.command.trim() : '';
         const valid = command.length > 0 && command.length <= MAX_COMMAND_LENGTH;
+        const risk = maxRisk(isRisk(input?.risk) ? input.risk : 'caution', localRisk(command));
+        const approval = valid ? initialApproval(settings.autoApprove, command, risk) : undefined;
         store.addCommand({
           problemId,
           entryId: entry.id,
           callId: call.callId,
           command,
           explanation: typeof input?.explanation === 'string' ? decodeLiteralUnicodeEscapes(input.explanation) : '',
-          risk: maxRisk(isRisk(input?.risk) ? input.risk : 'caution', localRisk(command)),
+          risk,
           state: valid ? 'proposed' : 'invalid',
-          ...(valid ? {} : { note: 'The call had no usable command.' })
+          ...(valid ? {} : { note: 'The call had no usable command.' }),
+          ...(approval ? { approval: approval.approval, ...(approval.note ? { approvalNote: approval.note } : {}) } : {})
         });
       }
       this.emitEntry(entry);
       this.emitProblem(problemId);
       // Every call invalid: answer them right away, so the history stays complete.
       this.closeAnswer(problemId, entry.id);
+      if (store.commands(problemId).some((c) => c.entryId === entry.id && c.approval === 'checking')) {
+        void this.review(problemId, entry.id, { apiKey, model, provider, cliPath: cli ? settings[provider].path : undefined });
+      }
     } catch (err) {
       if (!controller.signal.aborted) this.deps.emit({ type: 'error', problemId, message: errorMessage(err) });
     } finally {
       this.running.delete(problemId);
       this.deps.emit({ type: 'turnEnd', problemId });
+    }
+  }
+
+  /** The auto check for an answer's commands that wait for it, one after the other (in
+   *  the order they would run). A failed check leaves the card waiting for a click. */
+  private async review(problemId: string, entryId: string, how: { apiKey: string; model: string; provider: AiProviderId; cliPath?: string }): Promise<void> {
+    const { store } = this.deps;
+    this.reviewing.get(problemId)?.abort();
+    const controller = new AbortController();
+    this.reviewing.set(problemId, controller);
+    try {
+      const problem = this.requireProblem(problemId);
+      const entries = store.entries(problemId);
+      for (const command of store.commands(problemId)) {
+        if (command.entryId !== entryId || command.approval !== 'checking') continue;
+        let approval: Approval = 'ask';
+        let note: string;
+        try {
+          const verdict = await reviewCommand(
+            this.deps.backends[how.provider],
+            { apiKey: how.apiKey, model: how.model, signal: controller.signal, ...(how.cliPath ? { cliPath: how.cliPath } : {}) },
+            problem,
+            entries,
+            command
+          );
+          store.addUsage(problemId, verdict.usage.input, verdict.usage.output);
+          approval = verdict.allow ? 'reviewed' : 'ask';
+          note = verdict.reason || (verdict.allow ? 'Fits what you asked for.' : 'Needs your OK.');
+        } catch (err) {
+          if (controller.signal.aborted) note = 'Check stopped.';
+          else note = `Could not check it: ${errorMessage(err)}`;
+        }
+        // The user ran or skipped it meanwhile: keep what they did, note the verdict.
+        store.setApproval(command.id, approval, note);
+        this.deps.emit({ type: 'command', problemId, command: store.command(command.id)! });
+        if (controller.signal.aborted) {
+          for (const rest of store.commands(problemId)) {
+            if (rest.entryId !== entryId || rest.approval !== 'checking') continue;
+            store.setApproval(rest.id, 'ask', 'Check stopped.');
+            this.deps.emit({ type: 'command', problemId, command: store.command(rest.id)! });
+          }
+          return;
+        }
+      }
+      this.emitProblem(problemId);
+    } catch {
+      // The problem was deleted meanwhile.
+    } finally {
+      if (this.reviewing.get(problemId) === controller) this.reviewing.delete(problemId);
     }
   }
 

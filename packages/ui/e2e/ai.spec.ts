@@ -7,11 +7,11 @@ import { openSettings } from './settingsWindow';
 // its prompt — so the capture has something real to find the end of.
 const HOSTS = [{ name: 'web-1', hostname: 'web-1.example.com', user: 'deploy', port: 22, tags: [], source: 'manual', hasKey: true }];
 
-type Win = Window & { __aiReports: unknown[]; __aiSends: unknown[] };
+type Win = Window & { __aiReports: unknown[]; __aiSends: unknown[]; __aiModes: unknown[] };
 
-async function boot(page: Page, opts: { risk?: string; answer?: string } = {}): Promise<void> {
+async function boot(page: Page, opts: { risk?: string; answer?: string; approval?: string; autoApprove?: string } = {}): Promise<void> {
   await page.context().addInitScript(
-    ({ hosts, risk, answer }) => {
+    ({ hosts, risk, answer, approval, autoApprove }) => {
       const win = window as unknown as Record<string, unknown>;
       localStorage.setItem('remoty-terminal-gpu', 'false');
       // These tests read xterm's DOM; Ghostty (the default engine) draws into a canvas.
@@ -46,8 +46,11 @@ async function boot(page: Page, opts: { risk?: string; answer?: string } = {}): 
         command: 'systemctl status nginx',
         explanation: 'See why the service stopped.',
         risk,
-        state: 'proposed'
+        state: 'proposed',
+        ...(approval ? { approval, approvalNote: approval === 'readOnly' ? 'Only reads.' : 'Fits what you asked for.' } : {})
       };
+      const aiModes: unknown[] = [];
+      win.__aiModes = aiModes;
       const ai = (e: unknown): void => fire('ai-event', e);
       let line = '';
 
@@ -85,6 +88,12 @@ async function boot(page: Page, opts: { risk?: string; answer?: string } = {}): 
             }
             case 'ai_problems':
               return Promise.resolve([]);
+            case 'ai_settings':
+              return Promise.resolve({ autoApprove });
+            case 'ai_set_auto_approve':
+              aiModes.push(args[0]);
+              setTimeout(() => ai({ type: 'settings', autoApprove: args[0] }), 0);
+              return Promise.resolve(null);
             case 'ai_problem_create':
               setTimeout(() => ai({ type: 'problem', problem: { ...problem, title: 'New problem' } }), 0);
               return Promise.resolve({ ...problem, title: 'New problem' });
@@ -136,7 +145,13 @@ async function boot(page: Page, opts: { risk?: string; answer?: string } = {}): 
         getPathForFile: () => ''
       };
     },
-    { hosts: HOSTS, risk: opts.risk ?? 'safe', answer: opts.answer ?? 'Let us look at the service first.' }
+    {
+      hosts: HOSTS,
+      risk: opts.risk ?? 'safe',
+      answer: opts.answer ?? 'Let us look at the service first.',
+      approval: opts.approval ?? '',
+      autoApprove: opts.autoApprove ?? 'off'
+    }
   );
   await page.goto('/');
   await page.getByTitle('sh on web-1').click();
@@ -166,6 +181,39 @@ test('ask the AI, run its command with one click, and its output goes back witho
   expect(reports).toEqual([
     ['p1', 'c1', { state: 'ran', output: '● nginx.service - A high performance web server\n   Active: failed (Result: exit-code)' }]
   ]);
+});
+
+test('with auto-approve, a read-only command runs by itself and its output goes back', async ({ page }) => {
+  await boot(page, { approval: 'readOnly', autoApprove: 'readOnly' });
+  await page.getByRole('button', { name: 'Open the AI helper' }).click();
+  const panel = page.getByTestId('ai-panel');
+  await expect(panel.getByRole('combobox', { name: 'Run commands without asking' })).toContainText('Run read-only commands');
+
+  await panel.getByPlaceholder('Describe the problem…').fill('nginx does not start');
+  await page.keyboard.press('Enter');
+
+  // No click on Run.
+  await expect(page.locator('.xterm-rows')).toContainText('Active: failed');
+  await expect(panel.getByTestId('ai-command')).toContainText('Ran · 2 lines');
+  await expect(panel).toContainText('check the config with nginx -t');
+  expect(await page.evaluate(() => (window as unknown as Win).__aiReports)).toHaveLength(1);
+});
+
+test('a card the auto check left for the user waits for a click, and the mode can be switched in the panel', async ({ page }) => {
+  await boot(page, { approval: 'ask', autoApprove: 'auto' });
+  await page.getByRole('button', { name: 'Open the AI helper' }).click();
+  const panel = page.getByTestId('ai-panel');
+  await panel.getByPlaceholder('Describe the problem…').fill('nginx does not start');
+  await page.keyboard.press('Enter');
+
+  const card = panel.getByTestId('ai-command');
+  await expect(card.getByTestId('ai-approval')).toContainText('Needs your click');
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => (window as unknown as Win).__aiReports)).toEqual([]);
+
+  await panel.getByRole('combobox', { name: 'Run commands without asking' }).click();
+  await page.getByRole('option', { name: 'Ask for every command' }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as Win).__aiModes)).toEqual(['off']);
 });
 
 test('hovering an answer shows copy buttons, for a code block and for the whole answer', async ({ page }) => {
@@ -357,6 +405,7 @@ test('Settings → AI: the key is saved and tested, never shown again', async ({
     {
       provider: 'anthropic',
       replyToResult: true,
+      autoApprove: 'off',
       anthropic: { key: 'sk-ant-secret', keyRef: '', model: '' },
       openai: { keyRef: '', model: '' },
       'claude-cli': { model: '', path: '' },

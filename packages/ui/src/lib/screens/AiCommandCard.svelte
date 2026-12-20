@@ -36,6 +36,13 @@
     danger: { label: 'dangerous', cls: 'text-status-crit' }
   } as const;
 
+  const APPROVAL = {
+    readOnly: { label: 'Runs by itself', cls: 'text-status-ok' },
+    reviewed: { label: 'Auto-approved', cls: 'text-status-ok' },
+    checking: { label: 'AI is checking whether it can run by itself…', cls: 'text-faint' },
+    ask: { label: 'Needs your click', cls: 'text-status-warn' }
+  } as const;
+
   function run(): void {
     if (command.risk === 'danger' && !confirming) {
       confirming = true;
@@ -104,6 +111,17 @@
       <span class="text-xs text-faint">Skipped{command.note ? ` — ${command.note}` : ''}</span>
     {/if}
   </div>
+
+  {#if command.state === 'proposed' && command.approval}
+    <p class="mt-1.5 flex items-center gap-1 text-[11px] {APPROVAL[command.approval].cls}" data-testid="ai-approval">
+      {#if command.approval === 'checking'}
+        <span class="spinner h-2.5 w-2.5 rounded-full border-2 border-[var(--border)] border-t-[var(--accent)]"></span>
+      {/if}
+      {APPROVAL[command.approval].label}{command.approvalNote && command.approval !== 'checking' ? ` — ${command.approvalNote}` : ''}
+    </p>
+  {:else if command.state === 'ran' && (command.approval === 'readOnly' || command.approval === 'reviewed') && command.approvalNote}
+    <p class="mt-1 text-[11px] text-faint">Auto-approved — {command.approvalNote}</p>
+  {/if}
 
   {#if command.state === 'ran' && showOutput}
     <pre class="mt-2 max-h-60 select-text overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-well px-2.5 py-2 font-mono text-[11px] text-muted">{command.output || '(no output)'}</pre>
