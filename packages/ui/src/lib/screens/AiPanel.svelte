@@ -630,41 +630,16 @@
           class="block max-h-40 min-h-[2.5rem] w-full resize-none bg-transparent px-1.5 py-1 text-sm text-fg outline-none placeholder:text-faint"
         ></textarea>
         <div class="mt-1 flex items-center gap-1">
-          {#if settings}
-            {#key modelChipKey}
-            <Select
-              value={settings.provider}
-              options={models}
-              onValueChange={(v) => void changeProvider(v)}
-              class={chip}
-              contentClass="w-64"
-              aria-label="AI model"
-              title="Who answers from the next message on"
-            >
-              {#snippet leading()}<span class="text-accent"><Icon name="sparkle" size={12} /></span>{/snippet}
-            </Select>
-            {/key}
-          {/if}
-          <Select
-            value={autoApprove}
-            options={AUTO_APPROVE_CHIP_OPTIONS}
-            onValueChange={(v) => void changeAutoApprove(v)}
-            class="{chip} {autoApprove === 'off' ? '' : '!text-fg'}"
-            contentClass="w-64"
-            aria-label="Run commands without asking"
-            title={AUTO_APPROVE_HINT[autoApprove]}
-          >
-            {#snippet leading()}<span class={autoApprove === 'off' ? 'text-faint' : 'text-status-ok'}><Icon name="shield" size={12} /></span>{/snippet}
-          </Select>
-          <span class="flex-1"></span>
           {#if dictation === 'recording'}
-            <span class="flex items-center gap-1.5 px-1 text-xs tabular-nums text-muted" data-testid="ai-dictation-recording">
-              <span class="flex h-3 items-center gap-[2px]" aria-hidden="true">
-                {#each [0.6, 1, 0.75, 0.9] as k, i (i)}
-                  <span class="w-[3px] rounded-full bg-status-crit transition-[height] duration-75" style="height: {Math.max(3, Math.round(12 * Math.min(1, level * k * 1.6)))}px"></span>
+            <!-- While dictating, the row shows the recording instead of the chips. -->
+            <span class="flex min-w-0 flex-1 items-center gap-2 px-1.5 text-xs tabular-nums text-muted" data-testid="ai-dictation-recording">
+              <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-status-crit" aria-hidden="true"></span>
+              <span class="flex h-4 items-center gap-[2px]" aria-hidden="true">
+                {#each [0.5, 0.8, 1, 0.7, 0.9, 0.6, 0.85] as k, i (i)}
+                  <span class="w-[3px] rounded-full bg-fg transition-[height] duration-75" style="height: {Math.max(3, Math.round(16 * Math.min(1, level * k * 2.5)))}px"></span>
                 {/each}
               </span>
-              {formatElapsed(elapsed)}
+              <span class="truncate">Listening · {formatElapsed(elapsed)}</span>
             </span>
             <button type="button" class={iconBtn} title="Discard (Esc)" aria-label="Discard the recording" onclick={cancelDictation}><Icon name="close" size={13} /></button>
             <button
@@ -674,32 +649,61 @@
               aria-label="Stop dictating and insert the text"
               onclick={() => void finishDictation()}><Icon name="check" size={13} /></button
             >
-          {:else if dictation === 'transcribing'}
-            <span class="flex items-center gap-1.5 px-1 text-xs text-muted" role="status" data-testid="ai-dictation-busy">
-              <span class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent"></span>
-              {modelLoad ? `Downloading speech model… ${Math.round(modelLoad.progress)}%` : 'Transcribing…'}
-            </span>
           {:else}
-            <button
-              type="button"
-              class={iconBtn}
-              title="Dictate (Ctrl+Shift+Space)"
-              aria-label="Dictate a message"
-              data-testid="ai-dictate"
-              onclick={() => void startDictation()}><Icon name="mic" size={14} /></button
-            >
-          {/if}
-          {#if running}
-            <button type="button" class={sendBtn} title="Stop" aria-label="Stop the answer" onclick={() => void stop()}><Icon name="stop" size={13} /></button>
-          {:else}
-            <button
-              type="button"
-              class="{sendBtn} disabled:opacity-40"
-              title="Send (Enter)"
-              aria-label="Send"
-              disabled={!draft.trim() || sending}
-              onclick={() => void send()}><Icon name="send" size={13} /></button
-            >
+            {#if dictation === 'transcribing'}
+              <span class="flex min-w-0 flex-1 items-center gap-2 px-1.5 text-xs text-muted" role="status" data-testid="ai-dictation-busy">
+                <span class="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent"></span>
+                <span class="truncate">{modelLoad ? `Downloading the speech model (first time only)… ${Math.round(modelLoad.progress)}%` : 'Transcribing…'}</span>
+              </span>
+            {:else}
+              {#if settings}
+                {#key modelChipKey}
+                <Select
+                  value={settings.provider}
+                  options={models}
+                  onValueChange={(v) => void changeProvider(v)}
+                  class={chip}
+                  contentClass="w-64"
+                  aria-label="AI model"
+                  title="Who answers from the next message on"
+                >
+                  {#snippet leading()}<span class="text-accent"><Icon name="sparkle" size={12} /></span>{/snippet}
+                </Select>
+                {/key}
+              {/if}
+              <Select
+                value={autoApprove}
+                options={AUTO_APPROVE_CHIP_OPTIONS}
+                onValueChange={(v) => void changeAutoApprove(v)}
+                class="{chip} {autoApprove === 'off' ? '' : '!text-fg'}"
+                contentClass="w-64"
+                aria-label="Run commands without asking"
+                title={AUTO_APPROVE_HINT[autoApprove]}
+              >
+                {#snippet leading()}<span class={autoApprove === 'off' ? 'text-faint' : 'text-status-ok'}><Icon name="shield" size={12} /></span>{/snippet}
+              </Select>
+              <span class="flex-1"></span>
+              <button
+                type="button"
+                class={iconBtn}
+                title="Dictate (Ctrl+Shift+Space)"
+                aria-label="Dictate a message"
+                data-testid="ai-dictate"
+                onclick={() => void startDictation()}><Icon name="mic" size={14} /></button
+              >
+            {/if}
+            {#if running}
+              <button type="button" class={sendBtn} title="Stop" aria-label="Stop the answer" onclick={() => void stop()}><Icon name="stop" size={13} /></button>
+            {:else}
+              <button
+                type="button"
+                class="{sendBtn} disabled:opacity-40"
+                title="Send (Enter)"
+                aria-label="Send"
+                disabled={!draft.trim() || sending}
+                onclick={() => void send()}><Icon name="send" size={13} /></button
+              >
+            {/if}
           {/if}
         </div>
       </div>
