@@ -20,6 +20,7 @@
 import type { Readable } from 'svelte/store';
 import type { ITheme } from '@xterm/xterm';
 import { followGpuPref } from './terminalRenderer';
+import { ShellMarkScanner } from './shellMarks';
 
 export type TerminalEngineId = 'xterm' | 'ghostty';
 
@@ -90,6 +91,9 @@ export interface EngineHandle {
   setTheme(theme: ITheme): void;
   /** Keeps GPU drawing in line with the pref; returns a disposer. Call after `open()`. */
   followGpu(pref: Readable<boolean>): () => void;
+  /** Shell-integration marks (OSC 133, see shellMarks.ts) as the terminal parses them,
+   *  with the cursor where the mark was: `A`, `B`, `C`, `D;<exit status>`. */
+  onShellMark(listener: (payload: string) => void): Disposable;
 }
 
 export async function createTerminal(engine: TerminalEngineId, options: TerminalOptions): Promise<EngineHandle> {
@@ -122,7 +126,12 @@ async function createXterm(options: TerminalOptions): Promise<EngineHandle> {
     setTheme: (theme) => {
       term.options.theme = theme;
     },
-    followGpu: (pref) => followGpuPref(term, pref)
+    followGpu: (pref) => followGpuPref(term, pref),
+    onShellMark: (listener) =>
+      term.parser.registerOscHandler(133, (data) => {
+        listener(data);
+        return true;
+      })
   };
 }
 
@@ -155,7 +164,8 @@ async function createGhostty(options: TerminalOptions): Promise<EngineHandle> {
     fit: () => fitAddon.fit(),
     setTheme: (theme) => term.setTheme(theme),
     // ghostty-web always draws on a 2D canvas; there is no WebGL path to switch.
-    followGpu: () => () => {}
+    followGpu: () => () => {},
+    onShellMark: (listener) => term.onShellMark(listener)
   };
 }
 
@@ -198,6 +208,8 @@ const NOOP: Disposable = { dispose: () => {} };
 
 export class GhosttyTerminalAdapter implements EngineTerminal {
   private readonly writeListeners = new Set<() => void>();
+  private readonly markListeners = new Set<(payload: string) => void>();
+  private readonly marks = new ShellMarkScanner();
   /** Bumped each time the scrollback is seen full (old lines dropped off the top, so
    *  absolute row numbers shifted). */
   private trims = 0;
@@ -270,11 +282,35 @@ export class GhosttyTerminalAdapter implements EngineTerminal {
     const fullBefore = before.type === 'normal' && before.length > this.inner.rows;
     const lengthBefore = before.length;
     const atBottom = before.cursorY === this.inner.rows - 1;
-    this.inner.write(data, callback);
+    this.writeSplitAtMarks(data, callback);
     // A newline on the last row of a screen with scrollback that didn't grow the buffer:
     // the scrollback is at its limit and dropped its oldest line(s).
     if (fullBefore && atBottom && this.inner.buffer.active.length === lengthBefore && hasNewline(data)) this.trims++;
     for (const listener of this.writeListeners) listener();
+  }
+
+  /** Writes `data`, stopping after each shell mark to tell the listeners while the
+   *  cursor is still where the mark was. */
+  private writeSplitAtMarks(data: Uint8Array | string, callback?: () => void): void {
+    const marks = this.markListeners.size ? this.marks.scan(data) : [];
+    if (!marks.length) {
+      this.inner.write(data, callback);
+      return;
+    }
+    let from = 0;
+    for (const mark of marks) {
+      if (mark.end > from) this.inner.write(data.slice(from, mark.end));
+      from = mark.end;
+      for (const listener of this.markListeners) listener(mark.payload);
+    }
+    // ghostty-web can't take an empty write (its WASM side fails to allocate 0 bytes).
+    if (from < data.length) this.inner.write(data.slice(from), callback);
+    else if (callback) requestAnimationFrame(callback);
+  }
+
+  onShellMark(listener: (payload: string) => void): Disposable {
+    this.markListeners.add(listener);
+    return { dispose: () => this.markListeners.delete(listener) };
   }
 
   paste(text: string): void {
@@ -370,6 +406,7 @@ export class GhosttyTerminalAdapter implements EngineTerminal {
     this.visibility?.disconnect();
     this.visibility = undefined;
     this.writeListeners.clear();
+    this.markListeners.clear();
     this.inner.dispose();
   }
 }

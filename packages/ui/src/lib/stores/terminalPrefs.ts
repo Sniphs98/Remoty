@@ -20,6 +20,8 @@ const GPU_LOCAL_KEY = 'remoty-terminal-gpu';
 const GPU_STORE_KEY = 'terminalGpu';
 const ENGINE_LOCAL_KEY = 'remoty-terminal-engine';
 const ENGINE_STORE_KEY = 'terminalEngine';
+const BLOCKS_LOCAL_KEY = 'remoty-terminal-blocks';
+const BLOCKS_STORE_KEY = 'terminalBlocks';
 
 async function settingsStore() {
   const { loadSettingsStore } = await import('$lib/ipc/settingsStore');
@@ -125,3 +127,7 @@ function parseEngine(raw: unknown): TerminalEngineId | undefined {
  *  Ghostty; xterm.js stays available, e.g. for WebGL drawing. A choice someone already
  *  saved is kept. Open tabs keep the engine they started with. */
 export const terminalEngine = createPref<TerminalEngineId>(ENGINE_LOCAL_KEY, ENGINE_STORE_KEY, parseEngine, 'ghostty');
+
+/** Show each command and its output as a block, with actions on hover (see
+ *  `screens/terminalBlocks.ts`). Experimental; on by default so it can be tried. */
+export const terminalBlocks = createPref<boolean>(BLOCKS_LOCAL_KEY, BLOCKS_STORE_KEY, parseBoolean, true);

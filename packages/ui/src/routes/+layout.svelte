@@ -7,7 +7,7 @@
   import { sidebarCollapsed } from '$lib/stores/ui';
   import { sidebarMode } from '$lib/stores/sidebarMode';
   import { followSidebarMode } from '$lib/stores/navigation';
-  import { terminalCopyOnSelect, terminalEngine, terminalGpu, terminalRightClick } from '$lib/stores/terminalPrefs';
+  import { terminalBlocks, terminalCopyOnSelect, terminalEngine, terminalGpu, terminalRightClick } from '$lib/stores/terminalPrefs';
   import { streamerMode } from '$lib/stores/streamer';
   import { sftpBookmarks } from '$lib/stores/sftpBookmarks';
   import { refreshInterval, driveMetricsRefresh } from '$lib/stores/settings';
@@ -27,6 +27,7 @@
       void terminalGpu.hydrate();
     void terminalEngine.hydrate();
       void terminalEngine.hydrate();
+      void terminalBlocks.hydrate();
       void streamerMode.hydrate();
       void refreshInterval.hydrate();
       return followOtherWindows({ updates: false });
@@ -44,6 +45,7 @@
     void terminalCopyOnSelect.hydrate();
     void terminalGpu.hydrate();
     void terminalEngine.hydrate();
+    void terminalBlocks.hydrate();
     void streamerMode.hydrate();
     void refreshInterval.hydrate();
     void sftpBookmarks.hydrate();

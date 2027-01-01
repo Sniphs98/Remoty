@@ -39,7 +39,7 @@ export interface CaptureOptions {
 
 /** The logical lines from absolute line `from` to `to` (inclusive), with soft-wrapped
  *  rows joined back into one. */
-export function readLines(term: CaptureTerminal, from: number, to: number): string[] {
+export function readLines(term: Pick<CaptureTerminal, 'buffer'>, from: number, to: number): string[] {
   const buf = term.buffer.active;
   const lines: string[] = [];
   for (let y = Math.max(0, from); y <= to; y++) {

@@ -11,7 +11,7 @@
   import { theme } from '$lib/stores/theme';
   import { streamerMode } from '$lib/stores/streamer';
   import { refreshInterval, REFRESH_OPTIONS } from '$lib/stores/settings';
-  import { terminalCopyOnSelect, terminalEngine, terminalGpu, terminalRightClick } from '$lib/stores/terminalPrefs';
+  import { terminalBlocks, terminalCopyOnSelect, terminalEngine, terminalGpu, terminalRightClick } from '$lib/stores/terminalPrefs';
   import { shareUpdate } from '$lib/stores/crossWindow';
   import { lastError } from '$lib/stores/notifications';
   import { checkUpdate, loadUpdateConfig, saveUpdateConfig } from '$lib/ipc/commands';
@@ -249,6 +249,25 @@
                 <div class="min-w-0">
                   <p class="text-sm">GPU acceleration</p>
                   <p class="text-xs text-muted">Draw xterm.js terminals with WebGL, much faster under heavy output. Turn off if text renders garbled.</p>
+                </div>
+              </div>
+              <div class="flex items-start gap-3">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={$terminalBlocks}
+                  aria-label="Command blocks"
+                  onclick={() => terminalBlocks.set(!$terminalBlocks)}
+                  class={switchCls($terminalBlocks)}
+                >
+                  <span class={knob($terminalBlocks)}></span>
+                </button>
+                <div class="min-w-0">
+                  <p class="text-sm">Command blocks <span class="text-xs text-faint">(experimental)</span></p>
+                  <p class="text-xs text-muted">
+                    Each command and its output form a block. Hover one to copy the command or the output, run it again or ask the AI.
+                    Exact with shell integration (OSC 133, e.g. powerlevel10k's), otherwise guessed from the prompt.
+                  </p>
                 </div>
               </div>
             </div>
