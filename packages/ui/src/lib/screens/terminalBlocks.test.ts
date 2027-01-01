@@ -115,3 +115,33 @@ describe('BlockTracker with shell integration', () => {
     expect(tracker.blocks).toEqual([]);
   });
 });
+
+describe('BlockTracker.isRunning', () => {
+  it('without shell integration, a block stops running once the prompt is back', () => {
+    const term = fakeTerminal();
+    const tracker = new BlockTracker(term);
+    term.print('root@home:~# ');
+    term.type('sleep 5');
+    tracker.input('\r');
+    term.print('\n');
+    const [block] = tracker.blocks;
+    expect(tracker.isRunning(block)).toBe(true);
+    term.print('root@home:~# ');
+    expect(tracker.isRunning(block)).toBe(false);
+  });
+
+  it('with shell integration, it runs until D', () => {
+    const term = fakeTerminal();
+    const tracker = new BlockTracker(term);
+    tracker.mark('A');
+    term.print('$ ');
+    tracker.mark('B');
+    term.type('make');
+    term.print('\n');
+    tracker.mark('C');
+    const [block] = tracker.blocks;
+    expect(tracker.isRunning(block)).toBe(true);
+    tracker.mark('D;0');
+    expect(tracker.isRunning(block)).toBe(false);
+  });
+});
