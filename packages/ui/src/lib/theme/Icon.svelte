@@ -69,6 +69,9 @@
   {:else if name === 'send'}
     <line x1="22" y1="2" x2="11" y2="13" />
     <polygon points="22 2 15 22 11 13 2 9 22 2" />
+  {:else if name === 'mic'}
+    <rect x="9" y="2" width="6" height="12" rx="3" />
+    <path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4M8 22h8" />
   {:else if name === 'stop'}
     <rect x="6" y="6" width="12" height="12" rx="1" />
   {:else if name === 'check'}

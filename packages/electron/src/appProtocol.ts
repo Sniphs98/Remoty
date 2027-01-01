@@ -23,6 +23,8 @@ const MIME_TYPES: Record<string, string> = {
   '.mjs': 'text/javascript',
   '.css': 'text/css',
   '.json': 'application/json',
+  // Speech-to-text (the AI panel's dictation) runs ONNX Runtime's WebAssembly build.
+  '.wasm': 'application/wasm',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',

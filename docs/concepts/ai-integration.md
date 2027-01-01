@@ -107,6 +107,29 @@ und derselbe Schalter unten im AI-Panel (`autoApprove` in `ai.toml`, Standard `o
   beim Ausführen erneut geprüft: wer auf einen strengeren Modus schaltet, stoppt sofort, was vorher freigegeben war.
 - Die Karte zeigt, was entschieden wurde („Runs by itself“, „Auto-approved — Grund“, „Needs your click — Grund“).
 
+## Stand der Umsetzung: Diktieren
+
+Nachrichten lassen sich einsprechen statt tippen, wie bei Claude oder ChatGPT: das **Mikrofon** im Eingabefeld des
+AI-Panels (oder **Ctrl+Shift+Space**, auf macOS ⌘⇧Space) startet die Aufnahme; ✓ beendet sie, **Esc** oder ✕ verwirft
+sie. Der erkannte Text landet an der Cursorposition — gesendet wird nichts von selbst.
+
+- **Erkennung lokal mit Whisper** (`ui/src/lib/dictation/`): OpenAIs Whisper als ONNX-Modell (`onnx-community/whisper-*`),
+  ausgeführt von Transformers.js in einem Web Worker, per WebGPU wenn vorhanden, sonst WebAssembly (ONNX Runtime liegt
+  der App bei, kein CDN). **Die Stimme verlässt den Rechner nie** und es braucht keinen API-Key — das funktioniert mit
+  jedem Anbieter, auch mit den CLIs.
+- Das Modell wird beim ersten Diktat einmal von Hugging Face geladen (Fortschritt im Panel) und danach im
+  Browser-Cache gehalten; später geht es offline. Chromiums eigene Web Speech API geht in Electron nicht (sie braucht
+  Googles Server-Schlüssel).
+- *Settings → AI → Dictation*: **Modell** `tiny` (~40 MB), `base` (~80 MB, Standard) oder `small` (~250 MB, am besten für
+  Deutsch) und **Sprache** (leer = automatisch erkennen). In `ai.toml`:
+
+  ```toml
+  [dictation]
+  model = "base"
+  language = "de"   # leer = erkennen
+  ```
+- macOS fragt beim ersten Mal nach dem Mikrofon (`NSMicrophoneUsageDescription` in `electron-builder.yml`).
+
 ## Ziel
 
 Heute läuft Fehlersuche mit AI meist so: Output im Terminal markieren → in ein Chat-Fenster kopieren →

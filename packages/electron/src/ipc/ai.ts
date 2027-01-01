@@ -16,6 +16,8 @@ import {
   AI_PROVIDERS,
   DEFAULT_MODELS,
   type AiSettings,
+  type DictationSettings,
+  dictationFrom,
   isAiProvider,
   isAutoApproveMode,
   loadAiSettings,
@@ -52,6 +54,7 @@ export interface AiSettingsDto {
   replyToResult: boolean;
   maxOutputLines: number;
   autoApprove: AutoApproveMode;
+  dictation: DictationSettings;
   anthropic: AiProviderSettingsDto;
   openai: AiProviderSettingsDto;
   'claude-cli': AiProviderSettingsDto;
@@ -77,6 +80,8 @@ export interface AiSettingsInputDto {
   maxOutputLines?: number;
   /** Omitted keeps the current mode. */
   autoApprove?: AutoApproveMode;
+  /** Omitted keeps the current dictation settings. */
+  dictation?: Partial<DictationSettings>;
   anthropic?: AiProviderSettingsInputDto;
   openai?: AiProviderSettingsInputDto;
   'claude-cli'?: AiProviderSettingsInputDto;
@@ -151,6 +156,7 @@ function settingsDto(s: AiSettings): AiSettingsDto {
     replyToResult: s.replyToResult,
     maxOutputLines: s.maxOutputLines,
     autoApprove: s.autoApprove,
+    dictation: s.dictation,
     anthropic: provider('anthropic'),
     openai: provider('openai'),
     'claude-cli': provider('claude-cli'),
@@ -214,6 +220,7 @@ export function registerAiIpc(ipcMain: IpcMain, state: GuiState): void {
         replyToResult: Boolean(input.replyToResult),
         maxOutputLines: Number.isFinite(lines) && lines >= 20 ? Math.floor(lines) : current.maxOutputLines,
         autoApprove: isAutoApproveMode(input.autoApprove) ? input.autoApprove : current.autoApprove,
+        dictation: input.dictation ? dictationFrom(input.dictation, current.dictation) : current.dictation,
         ...(Object.fromEntries(AI_PROVIDERS.map((id) => [id, applyProvider(current[id], input[id])])) as Pick<AiSettings, AiProviderId>)
       });
       // Open AI panels follow what Settings chose.
