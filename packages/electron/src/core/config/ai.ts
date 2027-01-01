@@ -40,6 +40,33 @@ export interface AiProviderSettings {
   login?: ChatgptLogin;
 }
 
+/** Speech-to-text in the AI panel's message box: which Whisper model runs on this
+ *  computer (bigger understands better but loads slower), and the spoken language —
+ *  empty means the system's language (Transformers.js can't detect it). */
+export const DICTATION_MODELS = ['tiny', 'base', 'small'] as const;
+export type DictationModel = (typeof DICTATION_MODELS)[number];
+
+export interface DictationSettings {
+  model: DictationModel;
+   /** ISO 639-1 code, e.g. `de`; empty means the system's language. */
+  language: string;
+}
+
+export const DEFAULT_DICTATION: DictationSettings = { model: 'small', language: '' };
+
+export function isDictationModel(value: unknown): value is DictationModel {
+  return DICTATION_MODELS.includes(value as DictationModel);
+}
+
+export function dictationFrom(raw: unknown, fallback: DictationSettings = DEFAULT_DICTATION): DictationSettings {
+  if (!raw || typeof raw !== 'object') return { ...fallback };
+  const r = raw as Record<string, unknown>;
+  return {
+    model: isDictationModel(r.model) ? r.model : fallback.model,
+    language: typeof r.language === 'string' && /^[a-z]{2,3}$|^$/.test(r.language.trim()) ? r.language.trim() : fallback.language
+  };
+}
+
 export interface AiSettings {
   provider: AiProviderId;
   /** After a proposed command ran, send its output to the model straight away. */
@@ -48,6 +75,7 @@ export interface AiSettings {
   maxOutputLines: number;
   /** Which proposed commands run without a click (`AutoApproveMode`). */
   autoApprove: AutoApproveMode;
+  dictation: DictationSettings;
   anthropic: AiProviderSettings;
   openai: AiProviderSettings;
   'claude-cli': AiProviderSettings;
@@ -60,6 +88,7 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   replyToResult: true,
   maxOutputLines: 200,
   autoApprove: 'off',
+  dictation: { ...DEFAULT_DICTATION },
   anthropic: {},
   openai: {},
   'claude-cli': {},
@@ -131,6 +160,7 @@ export async function loadAiSettings(): Promise<AiSettings> {
     replyToResult: typeof raw.replyToResult === 'boolean' ? raw.replyToResult : DEFAULT_AI_SETTINGS.replyToResult,
     maxOutputLines: Number.isFinite(lines) && lines >= 20 ? Math.floor(lines) : DEFAULT_AI_SETTINGS.maxOutputLines,
     autoApprove: isAutoApproveMode(raw.autoApprove) ? raw.autoApprove : DEFAULT_AI_SETTINGS.autoApprove,
+    dictation: dictationFrom(raw.dictation),
     anthropic: providerFrom(raw.anthropic),
     openai: providerFrom(raw.openai),
     'claude-cli': providerFrom(raw['claude-cli']),
@@ -146,6 +176,7 @@ export async function saveAiSettings(settings: AiSettings): Promise<void> {
     replyToResult: settings.replyToResult,
     maxOutputLines: settings.maxOutputLines,
     autoApprove: settings.autoApprove,
+    dictation: { model: settings.dictation.model, language: settings.dictation.language },
     anthropic: providerTo(settings.anthropic),
     openai: providerTo(settings.openai),
     'claude-cli': providerTo(settings['claude-cli']),

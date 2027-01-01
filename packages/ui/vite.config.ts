@@ -22,5 +22,8 @@ export default defineConfig({
   ],
   clearScreen: false,
   server: { port: 5173, strictPort: true },
-  build: { target: 'esnext' }
+  build: { target: 'esnext' },
+  // The dictation worker (src/lib/dictation) loads ONNX Runtime with dynamic imports,
+  // which only an ES-module worker can split out.
+  worker: { format: 'es' }
 });

@@ -1,11 +1,16 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openSettings } from './settingsWindow';
+import { pick } from './select';
 
 // The AI helper beside a terminal (docs/concepts/ai-integration.md). The Electron bridge
 // is stubbed: `ai_*` commands answer like the main process would, with `ai-event`s for
 // the streamed answer, and the "remote shell" answers a command with output followed by
 // its prompt — so the capture has something real to find the end of.
 const HOSTS = [{ name: 'web-1', hostname: 'web-1.example.com', user: 'deploy', port: 22, tags: [], source: 'manual', hasKey: true }];
+
+// Dictation: Chromium's fake microphone (a beep, see playwright.config.ts) stands in for
+// a real one.
+test.use({ permissions: ['microphone'] });
 
 type Win = Window & { __aiReports: unknown[]; __aiSends: unknown[]; __aiModes: unknown[] };
 
@@ -417,6 +422,8 @@ test('Settings → AI: the key is saved and tested, never shown again', async ({
   await expect(settings.getByText('no Anthropic API key yet — add one in Settings → AI')).toBeVisible();
 
   await settings.getByLabel('Claude API key', { exact: true }).fill('sk-ant-secret');
+  await pick(settings.getByLabel('Speech model', { exact: true }), 'base');
+  await pick(settings.getByLabel('Spoken language'), { label: 'German' });
   await settings.getByRole('button', { name: 'Save AI settings and test' }).click();
   await expect(settings.getByText('Connected — using claude-opus-5-5.')).toBeVisible();
   await expect(settings.getByLabel('Claude API key', { exact: true })).toHaveValue('');
@@ -426,6 +433,7 @@ test('Settings → AI: the key is saved and tested, never shown again', async ({
       provider: 'anthropic',
       replyToResult: true,
       autoApprove: 'off',
+      dictation: { model: 'base', language: 'de' },
       anthropic: { key: 'sk-ant-secret', keyRef: '', model: '' },
       openai: { keyRef: '', model: '' },
       'claude-cli': { model: '', path: '' },
@@ -576,4 +584,89 @@ test('Settings → AI: signing in to ChatGPT directly is marked experimental and
   await box.getByRole('button', { name: 'Sign out' }).click();
   await expect(box).toContainText('Not signed in.');
   expect(await settings.evaluate(() => (window as unknown as { __calls: string[] }).__calls)).toContain('ai_chatgpt_logout');
+});
+
+test.describe('dictation', () => {
+  // Whisper is replaced by a worker that answers with fixed words, since the model comes
+  // from the internet.
+  async function fakeWhisper(page: Page): Promise<void> {
+    await page.context().addInitScript(() => {
+      const win = window as unknown as Record<string, unknown>;
+      const requests: unknown[] = [];
+      win.__whisper = requests;
+      const RealWorker = window.Worker;
+      class FakeWhisper extends EventTarget {
+        onmessage: ((e: MessageEvent) => void) | null = null;
+        onerror: ((e: ErrorEvent) => void) | null = null;
+        postMessage(msg: { type: string; id?: number; model: string; language?: string; audio?: Float32Array }): void {
+          requests.push({ type: msg.type, model: msg.model, language: msg.language, samples: msg.audio?.length });
+          const reply = (data: unknown): void => void setTimeout(() => this.onmessage?.(new MessageEvent('message', { data })), 10);
+          if (msg.type === 'load') {
+            reply({ type: 'loading', model: msg.model, progress: 50, loaded: 1, total: 2 });
+            reply({ type: 'ready', model: msg.model, device: 'wasm' });
+          } else reply({ type: 'result', id: msg.id, text: ' Starte nginx neu. ' });
+        }
+        terminate(): void {}
+      }
+      window.Worker = function (url: string | URL, options?: WorkerOptions) {
+        return String(url).includes('whisper.worker') ? new FakeWhisper() : new RealWorker(url, options);
+      } as unknown as typeof Worker;
+    });
+  }
+
+  test('dictating puts the spoken words in the message box', async ({ page }) => {
+    await fakeWhisper(page);
+    await boot(page);
+    await page.getByRole('button', { name: 'Open the AI helper' }).click();
+    const panel = page.getByTestId('ai-panel');
+    const box = panel.getByPlaceholder('Describe the problem…');
+    await box.fill('nginx kaputt.');
+
+    await panel.getByTestId('ai-dictate').click();
+    await expect(panel.getByTestId('ai-dictation-recording')).toBeVisible();
+    await page.waitForTimeout(1200);
+    await panel.getByRole('button', { name: 'Stop dictating and insert the text' }).click();
+
+    await expect(box).toHaveValue('nginx kaputt. Starte nginx neu.');
+    await expect(panel.getByTestId('ai-dictate')).toBeVisible();
+    const requests = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)) as { type: string; model: string; samples?: number }[];
+    expect(requests.map((r) => [r.type, r.model])).toEqual([
+      ['load', 'small'],
+      ['transcribe', 'small']
+    ]);
+    // About 1.2 s at 16 kHz.
+    expect(requests[1].samples).toBeGreaterThan(12_000);
+    // Nothing is sent by itself.
+    expect(await page.evaluate(() => (window as unknown as Win).__aiSends)).toEqual([]);
+  });
+
+  test('Settings → AI downloads the speech model ahead of the first dictation', async ({ page }) => {
+    await fakeWhisper(page);
+    await page.goto('/');
+    await boot(page);
+    const settings = await openSettings(page);
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'AI', exact: true }).click();
+    const model = settings.getByTestId('ai-dictation-model');
+    await expect(model).toContainText('Not downloaded yet');
+    await model.getByRole('button', { name: 'Download the speech model' }).click();
+    await expect(model).toContainText('Downloaded — dictation works offline.');
+    const requests = (await settings.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)) as { type: string; model: string }[];
+    expect(requests.map((r) => [r.type, r.model])).toEqual([['load', 'small']]);
+  });
+
+  test('Escape discards a recording', async ({ page }) => {
+    await fakeWhisper(page);
+    await boot(page);
+    await page.getByRole('button', { name: 'Open the AI helper' }).click();
+    const panel = page.getByTestId('ai-panel');
+    const box = panel.getByPlaceholder('Describe the problem…');
+    await box.click();
+    await page.keyboard.press('Control+Shift+Space');
+    await expect(panel.getByTestId('ai-dictation-recording')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(panel.getByTestId('ai-dictate')).toBeVisible();
+    await expect(box).toHaveValue('');
+    const requests = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)) as { type: string }[];
+    expect(requests.map((r) => r.type)).toEqual(['load']);
+  });
 });

@@ -63,6 +63,9 @@ mac:
   artifactName: ${productName}-${version}-mac-${arch}.${ext}
   icon: build/icon.icns
   category: public.app-category.developer-tools
+  # Dictation in the AI panel: macOS asks for the microphone with this sentence.
+  extendInfo:
+    NSMicrophoneUsageDescription: Remoty uses the microphone only while you dictate a message to the AI helper.
 
 win:
   target: [nsis, portable, zip]

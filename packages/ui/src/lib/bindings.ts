@@ -1030,18 +1030,24 @@ export type AiSettingsDto = {
   replyToResult: boolean;
   maxOutputLines: number;
   autoApprove: AiAutoApproveDto;
+  dictation: AiDictationDto;
   anthropic: AiProviderSettingsDto;
   openai: AiProviderSettingsDto;
   'claude-cli': AiProviderSettingsDto;
   'codex-cli': AiProviderSettingsDto;
   chatgpt: AiProviderSettingsDto;
 };
+/** Speech-to-text in the AI panel: the Whisper model that runs on this computer and the
+ *  spoken language ('' means the system's language). */
+export type AiDictationModelDto = 'tiny' | 'base' | 'small';
+export type AiDictationDto = { model: AiDictationModelDto; language: string };
 export type AiProviderSettingsInputDto = { key?: string; clearKey?: boolean; keyRef?: string; model?: string; path?: string };
 export type AiSettingsInputDto = {
   provider: AiProviderDto;
   replyToResult: boolean;
   maxOutputLines?: number;
   autoApprove?: AiAutoApproveDto;
+  dictation?: Partial<AiDictationDto>;
   anthropic?: AiProviderSettingsInputDto;
   openai?: AiProviderSettingsInputDto;
   'claude-cli'?: AiProviderSettingsInputDto;

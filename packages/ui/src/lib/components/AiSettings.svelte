@@ -16,7 +16,9 @@
   import { AUTO_APPROVE_OPTIONS, AUTO_APPROVE_HINT } from '$lib/screens/aiApproval';
   import { aiChatgptCancelLogin, aiChatgptLogin, aiChatgptLogout, aiCliStatus, aiSaveSettings, aiSettings, aiTest } from '$lib/ipc/commands';
   import { openExternal } from '$lib/ipc/openExternal';
-  import type { AiAutoApproveDto, AiChatgptAccountDto, AiCliProviderDto, AiCliStatusDto, AiProviderDto } from '$lib/bindings';
+  import { DICTATION_LANGUAGES, DICTATION_MODEL_OPTIONS } from '$lib/dictation/text';
+  import { isModelCached, onModelProgress, preloadModel } from '$lib/dictation/dictation';
+  import type { AiAutoApproveDto, AiChatgptAccountDto, AiDictationModelDto, AiCliProviderDto, AiCliStatusDto, AiProviderDto } from '$lib/bindings';
 
   type Form = { hasKey: boolean; from1P: boolean; keyRef: string; key: string; model: string; defaultModel: string; path: string };
   const empty = (defaultModel: string): Form => ({ hasKey: false, from1P: false, keyRef: '', key: '', model: '', defaultModel, path: '' });
@@ -59,6 +61,36 @@
   let provider = $state<AiProviderDto>('anthropic');
   let replyToResult = $state(true);
   let autoApprove = $state<AiAutoApproveDto>('off');
+  let dictationModel = $state<AiDictationModelDto>('small');
+  // Whether the chosen speech model is on this computer yet; "Download now" fetches it
+  // ahead of the first dictation.
+  let modelState = $state<{ kind: 'checking' | 'missing' | 'ready' } | { kind: 'downloading'; progress: number } | { kind: 'error'; text: string }>({ kind: 'checking' });
+  $effect(() => {
+    const m = dictationModel;
+    modelState = { kind: 'checking' };
+    void isModelCached(m).then((cached) => {
+      if (dictationModel === m && modelState.kind === 'checking') modelState = { kind: cached ? 'ready' : 'missing' };
+    });
+  });
+
+  async function downloadModel(): Promise<void> {
+    const m = dictationModel;
+    modelState = { kind: 'downloading', progress: 0 };
+    const off = onModelProgress((p) => {
+      if (p && dictationModel === m) modelState = { kind: 'downloading', progress: p.progress };
+    });
+    try {
+      await preloadModel(m);
+      if (dictationModel === m) modelState = { kind: 'ready' };
+    } catch (e) {
+      if (dictationModel === m) modelState = { kind: 'error', text: message(e) };
+    } finally {
+      off();
+    }
+  }
+  // The Select needs a non-empty value; '' (the system's language) travels as 'auto'.
+  let dictationLanguage = $state('auto');
+  const languageOptions = DICTATION_LANGUAGES.map((l) => ({ ...l, value: l.value || 'auto' }));
   let forms = $state<Record<AiProviderDto, Form>>({
     anthropic: empty('claude-opus-5-5'),
     openai: empty('gpt-5.5'),
@@ -100,6 +132,10 @@
       provider = s.provider;
       replyToResult = s.replyToResult;
       autoApprove = s.autoApprove ?? 'off';
+      if (s.dictation) {
+        dictationModel = s.dictation.model;
+        dictationLanguage = s.dictation.language || 'auto';
+      }
       for (const id of ALL) {
         const p = s[id];
         if (!p) continue;
@@ -134,7 +170,12 @@
     saving = true;
     status = { kind: 'idle' };
     try {
-      await aiSaveSettings({ provider, replyToResult, autoApprove, ...Object.fromEntries(ALL.map((id) => [id, input(id)])) });
+      await aiSaveSettings({
+        provider,
+        replyToResult,
+        autoApprove,
+        dictation: { model: dictationModel, language: dictationLanguage === 'auto' ? '' : dictationLanguage },
+        ...Object.fromEntries(ALL.map((id) => [id, input(id)])) });
       for (const id of ALL) {
         const f = forms[id];
         if (!f.from1P && f.key) f.hasKey = true;
@@ -376,6 +417,42 @@
         aria-label="Run commands without asking"
       />
       <p class="text-xs text-muted">{AUTO_APPROVE_HINT[autoApprove]}</p>
+    </div>
+
+    <div class="space-y-2 pt-1" data-testid="ai-dictation-settings">
+      <div>
+        <p class="text-sm">Dictation</p>
+        <p class="text-xs text-muted">
+          The microphone in the message box (<span class="text-fg">Ctrl+Shift+Space</span>) turns speech into text with
+          Whisper, right on this computer — your voice never leaves it. The model is downloaded from Hugging Face the
+          first time, then works offline.
+        </p>
+      </div>
+      <div class="grid gap-2 sm:grid-cols-2">
+        <label class="block space-y-1 text-xs font-medium text-muted">
+          <span>Speech model</span>
+          <Select bind:value={dictationModel} options={DICTATION_MODEL_OPTIONS} class={field} aria-label="Speech model" />
+        </label>
+        <label class="block space-y-1 text-xs font-medium text-muted">
+          <span>Spoken language</span>
+          <Select bind:value={dictationLanguage} options={languageOptions} class={field} aria-label="Spoken language" />
+        </label>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="ai-dictation-model">
+        {#if modelState.kind === 'ready'}
+          <span class="flex items-center gap-1.5 text-status-ok"><Icon name="check" size={12} />Downloaded — dictation works offline.</span>
+        {:else if modelState.kind === 'downloading'}
+          <span class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent"></span>
+          <span>Downloading… {Math.round(modelState.progress)}%</span>
+        {:else if modelState.kind === 'missing' || modelState.kind === 'error'}
+          <span>{modelState.kind === 'error' ? '' : 'Not downloaded yet — it loads with the first dictation, or now:'}</span>
+          <button type="button" class={pill} onclick={() => void downloadModel()} aria-label="Download the speech model">
+            <Icon name="download" size={14} />
+            Download now
+          </button>
+          {#if modelState.kind === 'error'}<span class="text-status-crit">{modelState.text}</span>{/if}
+        {/if}
+      </div>
     </div>
 
     <div class="flex flex-wrap items-center gap-2 pt-1">
