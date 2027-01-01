@@ -125,9 +125,15 @@ sie. Der erkannte Text landet an der Cursorposition — gesendet wird nichts von
 
   ```toml
   [dictation]
+  engine = "local"  # oder "openai"
   model = "small"
   language = "de"   # leer = Systemsprache
   ```
+- **Alternativ OpenAI** (*Recognition → OpenAI (cloud)*, `engine = "openai"`): die Aufnahme (Opus/WebM) geht über den
+  Main-Prozess an `/v1/audio/transcriptions` (`gpt-4o-transcribe`, `core/ai/transcribe.ts`) mit dem OpenAI-API-Key aus
+  *Settings → AI*; der Key bleibt im Main-Prozess. Ein Vokabel-Hinweis (Proxmox, kubectl, nginx …) geht als `prompt` mit.
+  Versteht deutlich besser als Whisper lokal, kostet aber pro Minute und die Stimme verlässt den Rechner. Funktioniert
+  unabhängig davon, welche AI im Chat antwortet.
 - macOS fragt beim ersten Mal nach dem Mikrofon (`NSMicrophoneUsageDescription` in `electron-builder.yml`).
 
 ## Ziel

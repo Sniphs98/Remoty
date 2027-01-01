@@ -46,13 +46,19 @@ export interface AiProviderSettings {
 export const DICTATION_MODELS = ['tiny', 'base', 'small'] as const;
 export type DictationModel = (typeof DICTATION_MODELS)[number];
 
+/** Where speech becomes text: Whisper on this computer, or OpenAI's API (better, but
+ *  the recording leaves the computer and needs an OpenAI API key). */
+export const DICTATION_ENGINES = ['local', 'openai'] as const;
+export type DictationEngine = (typeof DICTATION_ENGINES)[number];
+
 export interface DictationSettings {
+  engine: DictationEngine;
   model: DictationModel;
    /** ISO 639-1 code, e.g. `de`; empty means the system's language. */
   language: string;
 }
 
-export const DEFAULT_DICTATION: DictationSettings = { model: 'small', language: '' };
+export const DEFAULT_DICTATION: DictationSettings = { engine: 'local', model: 'small', language: '' };
 
 export function isDictationModel(value: unknown): value is DictationModel {
   return DICTATION_MODELS.includes(value as DictationModel);
@@ -62,6 +68,7 @@ export function dictationFrom(raw: unknown, fallback: DictationSettings = DEFAUL
   if (!raw || typeof raw !== 'object') return { ...fallback };
   const r = raw as Record<string, unknown>;
   return {
+    engine: DICTATION_ENGINES.includes(r.engine as DictationEngine) ? (r.engine as DictationEngine) : fallback.engine,
     model: isDictationModel(r.model) ? r.model : fallback.model,
     language: typeof r.language === 'string' && /^[a-z]{2,3}$|^$/.test(r.language.trim()) ? r.language.trim() : fallback.language
   };
@@ -176,7 +183,7 @@ export async function saveAiSettings(settings: AiSettings): Promise<void> {
     replyToResult: settings.replyToResult,
     maxOutputLines: settings.maxOutputLines,
     autoApprove: settings.autoApprove,
-    dictation: { model: settings.dictation.model, language: settings.dictation.language },
+    dictation: { engine: settings.dictation.engine, model: settings.dictation.model, language: settings.dictation.language },
     anthropic: providerTo(settings.anthropic),
     openai: providerTo(settings.openai),
     'claude-cli': providerTo(settings['claude-cli']),

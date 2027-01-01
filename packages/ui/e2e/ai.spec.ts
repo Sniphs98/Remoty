@@ -14,9 +14,9 @@ test.use({ permissions: ['microphone'] });
 
 type Win = Window & { __aiReports: unknown[]; __aiSends: unknown[]; __aiModes: unknown[] };
 
-async function boot(page: Page, opts: { risk?: string; answer?: string; approval?: string; autoApprove?: string } = {}): Promise<void> {
+async function boot(page: Page, opts: { risk?: string; answer?: string; approval?: string; autoApprove?: string; dictationEngine?: string } = {}): Promise<void> {
   await page.context().addInitScript(
-    ({ hosts, risk, answer, approval, autoApprove }) => {
+    ({ hosts, risk, answer, approval, autoApprove, dictationEngine }) => {
       const win = window as unknown as Record<string, unknown>;
       localStorage.setItem('remoty-terminal-gpu', 'false');
       // These tests read xterm's DOM; Ghostty (the default engine) draws into a canvas.
@@ -99,12 +99,18 @@ async function boot(page: Page, opts: { risk?: string; answer?: string; approval
                 replyToResult: true,
                 maxOutputLines: 200,
                 autoApprove,
+                dictation: { engine: dictationEngine, model: 'small', language: '' },
                 anthropic: { hasKey: true, defaultModel: 'claude-opus-5-5' },
                 openai: { hasKey: false, defaultModel: 'gpt-5.5' },
                 'claude-cli': { hasKey: false, defaultModel: '', model: 'opus' },
                 'codex-cli': { hasKey: false, defaultModel: '' },
                 chatgpt: { hasKey: false, defaultModel: 'gpt-5.5' }
               });
+            case 'ai_transcribe': {
+              const [audio, mimeType, language] = args as [Uint8Array, string, string];
+              win.__transcribed = { bytes: audio.byteLength, mimeType, language };
+              return Promise.resolve('Prüf mal den Proxmox-Server.');
+            }
             case 'ai_set_provider':
               setTimeout(() => ai({ type: 'settings', provider: args[0] }), 0);
               return Promise.resolve(null);
@@ -168,7 +174,8 @@ async function boot(page: Page, opts: { risk?: string; answer?: string; approval
       risk: opts.risk ?? 'safe',
       answer: opts.answer ?? 'Let us look at the service first.',
       approval: opts.approval ?? '',
-      autoApprove: opts.autoApprove ?? 'off'
+      autoApprove: opts.autoApprove ?? 'off',
+      dictationEngine: opts.dictationEngine ?? 'local'
     }
   );
   await page.goto('/');
@@ -433,7 +440,7 @@ test('Settings → AI: the key is saved and tested, never shown again', async ({
       provider: 'anthropic',
       replyToResult: true,
       autoApprove: 'off',
-      dictation: { model: 'base', language: 'de' },
+      dictation: { engine: 'local', model: 'base', language: 'de' },
       anthropic: { key: 'sk-ant-secret', keyRef: '', model: '' },
       openai: { keyRef: '', model: '' },
       'claude-cli': { model: '', path: '' },
@@ -638,6 +645,24 @@ test.describe('dictation', () => {
     expect(requests[1].samples).toBeGreaterThan(12_000);
     // Nothing is sent by itself.
     expect(await page.evaluate(() => (window as unknown as Win).__aiSends)).toEqual([]);
+  });
+
+  test('with OpenAI chosen, the recording goes to the main process instead of Whisper', async ({ page }) => {
+    await fakeWhisper(page);
+    await boot(page, { dictationEngine: 'openai' });
+    await page.getByRole('button', { name: 'Open the AI helper' }).click();
+    const panel = page.getByTestId('ai-panel');
+    await panel.getByTestId('ai-dictate').click();
+    await expect(panel.getByTestId('ai-dictation-recording')).toBeVisible();
+    await page.waitForTimeout(1000);
+    await panel.getByRole('button', { name: 'Stop dictating and insert the text' }).click();
+    await expect(panel.getByPlaceholder('Describe the problem…')).toHaveValue('Prüf mal den Proxmox-Server.');
+    const sent = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__transcribed)) as { bytes: number; mimeType: string; language: string };
+    expect(sent.bytes).toBeGreaterThan(1000);
+    expect(sent.mimeType).toContain('audio/');
+    expect(sent.language).toBe('');
+    // Whisper is not even loaded.
+    expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)).toEqual([]);
   });
 
   test('Settings → AI downloads the speech model ahead of the first dictation', async ({ page }) => {

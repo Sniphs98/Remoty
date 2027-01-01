@@ -267,6 +267,11 @@ export const commands = {
   async aiSaveSettings(input: AiSettingsInputDto): Promise<Result<null, CommandError>> {
     return call('ai_save_settings', input);
   },
+  /** Dictation through OpenAI's speech-to-text: the recording, its type, and the
+   *  spoken language ('' lets OpenAI detect it); resolves to the text. */
+  async aiTranscribe(audio: Uint8Array, mimeType: string, language: string): Promise<Result<string, CommandError>> {
+    return call('ai_transcribe', audio, mimeType, language);
+  },
   /** The AI panel's switch: which proposed commands run without a click. */
   async aiSetAutoApprove(mode: AiAutoApproveDto): Promise<Result<null, CommandError>> {
     return call('ai_set_auto_approve', mode);
@@ -1040,7 +1045,8 @@ export type AiSettingsDto = {
 /** Speech-to-text in the AI panel: the Whisper model that runs on this computer and the
  *  spoken language ('' means the system's language). */
 export type AiDictationModelDto = 'tiny' | 'base' | 'small';
-export type AiDictationDto = { model: AiDictationModelDto; language: string };
+export type AiDictationEngineDto = 'local' | 'openai';
+export type AiDictationDto = { engine: AiDictationEngineDto; model: AiDictationModelDto; language: string };
 export type AiProviderSettingsInputDto = { key?: string; clearKey?: boolean; keyRef?: string; model?: string; path?: string };
 export type AiSettingsInputDto = {
   provider: AiProviderDto;

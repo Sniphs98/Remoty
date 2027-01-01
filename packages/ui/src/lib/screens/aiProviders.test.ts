@@ -21,7 +21,7 @@ describe('providerOptions', () => {
       replyToResult: true,
       maxOutputLines: 200,
       autoApprove: 'off',
-      dictation: { model: 'base', language: '' },
+      dictation: { engine: 'local', model: 'base', language: '' },
       anthropic: p({ hasKey: true, defaultModel: 'claude-opus-5-5' }),
       openai: p({ defaultModel: 'gpt-5.5' }),
       'claude-cli': p(),

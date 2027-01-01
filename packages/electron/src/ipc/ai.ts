@@ -8,6 +8,7 @@ import { ChatgptCredentials, loginWithBrowser } from '../core/ai/chatgptAuth.js'
 import { claudeCliBackend, claudeCliStatus } from '../core/ai/claudeCli.js';
 import type { CliStatus } from '../core/ai/cliProcess.js';
 import { codexCliBackend, codexCliStatus } from '../core/ai/codexCli.js';
+import { transcribeWithOpenAi } from '../core/ai/transcribe.js';
 import { AiEngine, entryView, errorMessage, problemView, type EngineEvent, type EntryView, type ProblemView } from '../core/ai/engine.js';
 import { openaiBackend } from '../core/ai/openai.js';
 import { AiStore } from '../core/ai/store.js';
@@ -229,6 +230,24 @@ export function registerAiIpc(ipcMain: IpcMain, state: GuiState): void {
         autoApprove: isAutoApproveMode(input.autoApprove) ? input.autoApprove : current.autoApprove,
         provider: isAiProvider(input.provider) ? input.provider : current.provider
       } satisfies EngineEvent);
+    })
+  );
+
+  // Dictation with OpenAI's speech-to-text: the AI panel's recording in, text out. The
+  // key stays in this process.
+  ipcMain.handle(
+    'ai_transcribe',
+    handle(async (audio: Uint8Array, mimeType: string, language: string) => {
+      if (!(audio instanceof Uint8Array)) throw new Error('no recording');
+      const settings = await loadAiSettings();
+      const key = await resolveAiKey(settings, 'openai').catch(() => {
+        throw new Error('dictation with OpenAI needs an OpenAI API key — add one in Settings → AI');
+      });
+      try {
+        return await transcribeWithOpenAi(key, audio, String(mimeType ?? ''), typeof language === 'string' ? language : '');
+      } catch (err) {
+        throw new Error(errorMessage(err));
+      }
     })
   );
 
