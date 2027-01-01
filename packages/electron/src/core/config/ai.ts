@@ -43,7 +43,7 @@ export interface AiProviderSettings {
 /** Speech-to-text in the AI panel's message box: which Whisper model runs on this
  *  computer (bigger understands better but loads slower), and the spoken language —
  *  empty means the system's language (Transformers.js can't detect it). */
-export const DICTATION_MODELS = ['tiny', 'base', 'small'] as const;
+export const DICTATION_MODELS = ['tiny', 'base', 'small', 'turbo'] as const;
 export type DictationModel = (typeof DICTATION_MODELS)[number];
 
 /** Where speech becomes text: Whisper on this computer, or OpenAI's API (better, but

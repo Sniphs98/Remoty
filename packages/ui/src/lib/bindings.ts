@@ -1044,7 +1044,7 @@ export type AiSettingsDto = {
 };
 /** Speech-to-text in the AI panel: the Whisper model that runs on this computer and the
  *  spoken language ('' means the system's language). */
-export type AiDictationModelDto = 'tiny' | 'base' | 'small';
+export type AiDictationModelDto = 'tiny' | 'base' | 'small' | 'turbo';
 export type AiDictationEngineDto = 'local' | 'openai';
 export type AiDictationDto = { engine: AiDictationEngineDto; model: AiDictationModelDto; language: string };
 export type AiProviderSettingsInputDto = { key?: string; clearKey?: boolean; keyRef?: string; model?: string; path?: string };

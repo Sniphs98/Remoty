@@ -3,7 +3,7 @@
 // the model loads once and stays loaded for the next recording.
 
 import type { AiDictationModelDto } from '$lib/bindings';
-import type { WorkerRequest, WorkerResponse } from './protocol';
+import { MODEL_REPO, type WorkerRequest, type WorkerResponse } from './protocol';
 import { toMono } from './text';
 
 const SAMPLE_RATE = 16_000;
@@ -79,7 +79,7 @@ export async function isModelCached(model: AiDictationModelDto): Promise<boolean
     if (!('caches' in globalThis)) return false;
     const cache = await caches.open('transformers-cache');
     const keys = await cache.keys();
-    return keys.some((r) => r.url.includes(`/onnx-community/whisper-${model}/`) && r.url.endsWith('.onnx'));
+    return keys.some((r) => r.url.includes(`/${MODEL_REPO[model]}/`) && r.url.endsWith('.onnx'));
   } catch {
     return false;
   }
