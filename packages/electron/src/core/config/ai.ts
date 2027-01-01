@@ -42,17 +42,17 @@ export interface AiProviderSettings {
 
 /** Speech-to-text in the AI panel's message box: which Whisper model runs on this
  *  computer (bigger understands better but loads slower), and the spoken language —
- *  empty lets Whisper guess it. */
+ *  empty means the system's language (Transformers.js can't detect it). */
 export const DICTATION_MODELS = ['tiny', 'base', 'small'] as const;
 export type DictationModel = (typeof DICTATION_MODELS)[number];
 
 export interface DictationSettings {
   model: DictationModel;
-  /** ISO 639-1 code, e.g. `de`; empty means detect it. */
+   /** ISO 639-1 code, e.g. `de`; empty means the system's language. */
   language: string;
 }
 
-export const DEFAULT_DICTATION: DictationSettings = { model: 'base', language: '' };
+export const DEFAULT_DICTATION: DictationSettings = { model: 'small', language: '' };
 
 export function isDictationModel(value: unknown): value is DictationModel {
   return DICTATION_MODELS.includes(value as DictationModel);

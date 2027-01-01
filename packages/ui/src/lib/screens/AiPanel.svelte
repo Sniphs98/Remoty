@@ -32,7 +32,7 @@
   import { AUTO_APPROVE_CHIP_OPTIONS, AUTO_APPROVE_HINT, nextToRunAlone } from './aiApproval';
   import { providerOptions } from './aiProviders';
   import { onModelProgress, preloadModel, Recording, transcribe, type LoadProgress } from '$lib/dictation/dictation';
-  import { formatElapsed, insertDictation, isNoise } from '$lib/dictation/text';
+  import { formatElapsed, insertDictation, isNoise, resolveLanguage } from '$lib/dictation/text';
 
   let {
     hostKey,
@@ -105,7 +105,7 @@
   async function startDictation(): Promise<void> {
     if (dictation !== 'idle') return;
     error = '';
-    const { model } = settings?.dictation ?? { model: 'base' as const };
+    const { model } = settings?.dictation ?? { model: 'small' as const };
     try {
       recording = await Recording.start();
     } catch (e) {
@@ -115,7 +115,9 @@
     dictation = 'recording';
     recordStart = performance.now();
     elapsed = 0;
-    preloadModel(model);
+    preloadModel(model).catch(() => {
+      // Reported by the transcription that follows.
+    });
     const tickMeter = (): void => {
       if (!recording) return;
       elapsed = performance.now() - recordStart;
@@ -136,12 +138,12 @@
     recording = null;
     endMeter();
     dictation = 'transcribing';
-    const { model, language } = settings?.dictation ?? { model: 'base' as const, language: '' };
+    const { model, language } = settings?.dictation ?? { model: 'small' as const, language: '' };
     try {
       const audio = await rec.stop();
       // Under half a second: a misclick, nothing to hear.
       if (audio.length < 8000) return;
-      const text = await transcribe(audio, model, language);
+      const text = await transcribe(audio, model, resolveLanguage(language, navigator.language));
       if (isNoise(text)) return;
       const el = input;
       const start = el?.selectionStart ?? draft.length;

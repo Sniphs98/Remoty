@@ -14,6 +14,15 @@ let worker: Worker | null = null;
 let nextId = 1;
 const waiting = new Map<number, { resolve: (text: string) => void; reject: (err: Error) => void }>();
 const progressListeners = new Set<(p: LoadProgress | null) => void>();
+const loads = new Map<AiDictationModelDto, { resolve: () => void; reject: (err: Error) => void }[]>();
+
+function settleLoads(model: AiDictationModelDto | undefined, err?: Error): void {
+  for (const [m, list] of loads) {
+    if (model && m !== model) continue;
+    for (const l of list) (err ? l.reject(err) : l.resolve());
+    loads.delete(m);
+  }
+}
 
 function getWorker(): Worker {
   if (worker) return worker;
@@ -21,13 +30,17 @@ function getWorker(): Worker {
   worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
     const msg = event.data;
     if (msg.type === 'loading') for (const l of progressListeners) l({ progress: msg.progress, loaded: msg.loaded, total: msg.total });
-    else if (msg.type === 'ready') for (const l of progressListeners) l(null);
+    else if (msg.type === 'ready') {
+      for (const l of progressListeners) l(null);
+      settleLoads(msg.model);
+    }
     else if (msg.type === 'result') {
       waiting.get(msg.id)?.resolve(msg.text);
       waiting.delete(msg.id);
     } else if (msg.type === 'error') {
       for (const l of progressListeners) l(null);
-      if (msg.id !== undefined) {
+      if (msg.id === undefined) settleLoads(undefined, new Error(msg.message));
+      else {
         waiting.get(msg.id)?.reject(new Error(msg.message));
         waiting.delete(msg.id);
       }
@@ -37,6 +50,7 @@ function getWorker(): Worker {
     const err = new Error(event.message || 'speech recognition stopped');
     for (const w of waiting.values()) w.reject(err);
     waiting.clear();
+    settleLoads(undefined, err);
     worker?.terminate();
     worker = null;
   };
@@ -49,9 +63,26 @@ export function onModelProgress(listener: (p: LoadProgress | null) => void): () 
   return () => progressListeners.delete(listener);
 }
 
-/** Starts loading the model while the user is still speaking. */
-export function preloadModel(model: AiDictationModelDto): void {
-  getWorker().postMessage({ type: 'load', model } satisfies WorkerRequest);
+/** Loads the model (downloading it the first time): ahead of a recording while the user
+ *  is still speaking, or from Settings. Resolves once it is ready. */
+export function preloadModel(model: AiDictationModelDto): Promise<void> {
+  return new Promise((resolve, reject) => {
+    loads.set(model, [...(loads.get(model) ?? []), { resolve, reject }]);
+    getWorker().postMessage({ type: 'load', model } satisfies WorkerRequest);
+  });
+}
+
+/** Whether the model's files are already in the browser cache (Transformers.js keeps
+ *  them under `transformers-cache`). */
+export async function isModelCached(model: AiDictationModelDto): Promise<boolean> {
+  try {
+    if (!('caches' in globalThis)) return false;
+    const cache = await caches.open('transformers-cache');
+    const keys = await cache.keys();
+    return keys.some((r) => r.url.includes(`/onnx-community/whisper-${model}/`) && r.url.endsWith('.onnx'));
+  } catch {
+    return false;
+  }
 }
 
 export function transcribe(audio: Float32Array, model: AiDictationModelDto, language: string): Promise<string> {

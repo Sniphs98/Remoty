@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatElapsed, insertDictation, isNoise, toMono } from './text';
+import { formatElapsed, insertDictation, isNoise, resolveLanguage, toMono } from './text';
 
 describe('insertDictation', () => {
   it('fills an empty box', () => {
@@ -53,5 +53,15 @@ describe('toMono', () => {
     const one = toMono([a]);
     expect(one).not.toBe(a);
     expect(Array.from(one)).toEqual([1, 0]);
+  });
+});
+
+describe('resolveLanguage', () => {
+  it('uses the chosen language, else the system one, else English', () => {
+    expect(resolveLanguage('fr', 'de-DE')).toBe('fr');
+    expect(resolveLanguage('', 'de-DE')).toBe('de');
+    expect(resolveLanguage('', 'pt_BR')).toBe('pt');
+    expect(resolveLanguage('', 'xx-YY')).toBe('en');
+    expect(resolveLanguage('', undefined)).toBe('en');
   });
 });

@@ -5,7 +5,7 @@ import type { AiDictationModelDto } from '$lib/bindings';
 export type WorkerRequest =
   /** Loads the model ahead of time (downloads it the first time). */
   | { type: 'load'; model: AiDictationModelDto }
-  /** 16 kHz mono samples; `language` '' lets Whisper detect it. */
+  /** 16 kHz mono samples; `language` is an ISO 639-1 code. */
   | { type: 'transcribe'; id: number; model: AiDictationModelDto; language: string; audio: Float32Array };
 
 export type WorkerResponse =

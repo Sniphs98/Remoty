@@ -422,7 +422,7 @@ test('Settings → AI: the key is saved and tested, never shown again', async ({
   await expect(settings.getByText('no Anthropic API key yet — add one in Settings → AI')).toBeVisible();
 
   await settings.getByLabel('Claude API key', { exact: true }).fill('sk-ant-secret');
-  await pick(settings.getByLabel('Speech model'), 'small');
+  await pick(settings.getByLabel('Speech model', { exact: true }), 'base');
   await pick(settings.getByLabel('Spoken language'), { label: 'German' });
   await settings.getByRole('button', { name: 'Save AI settings and test' }).click();
   await expect(settings.getByText('Connected — using claude-opus-5-5.')).toBeVisible();
@@ -433,7 +433,7 @@ test('Settings → AI: the key is saved and tested, never shown again', async ({
       provider: 'anthropic',
       replyToResult: true,
       autoApprove: 'off',
-      dictation: { model: 'small', language: 'de' },
+      dictation: { model: 'base', language: 'de' },
       anthropic: { key: 'sk-ant-secret', keyRef: '', model: '' },
       openai: { keyRef: '', model: '' },
       'claude-cli': { model: '', path: '' },
@@ -631,13 +631,27 @@ test.describe('dictation', () => {
     await expect(panel.getByTestId('ai-dictate')).toBeVisible();
     const requests = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)) as { type: string; model: string; samples?: number }[];
     expect(requests.map((r) => [r.type, r.model])).toEqual([
-      ['load', 'base'],
-      ['transcribe', 'base']
+      ['load', 'small'],
+      ['transcribe', 'small']
     ]);
     // About 1.2 s at 16 kHz.
     expect(requests[1].samples).toBeGreaterThan(12_000);
     // Nothing is sent by itself.
     expect(await page.evaluate(() => (window as unknown as Win).__aiSends)).toEqual([]);
+  });
+
+  test('Settings → AI downloads the speech model ahead of the first dictation', async ({ page }) => {
+    await fakeWhisper(page);
+    await page.goto('/');
+    await boot(page);
+    const settings = await openSettings(page);
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'AI', exact: true }).click();
+    const model = settings.getByTestId('ai-dictation-model');
+    await expect(model).toContainText('Not downloaded yet');
+    await model.getByRole('button', { name: 'Download the speech model' }).click();
+    await expect(model).toContainText('Downloaded — dictation works offline.');
+    const requests = (await settings.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)) as { type: string; model: string }[];
+    expect(requests.map((r) => [r.type, r.model])).toEqual([['load', 'small']]);
   });
 
   test('Escape discards a recording', async ({ page }) => {

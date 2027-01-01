@@ -1038,7 +1038,7 @@ export type AiSettingsDto = {
   chatgpt: AiProviderSettingsDto;
 };
 /** Speech-to-text in the AI panel: the Whisper model that runs on this computer and the
- *  spoken language ('' lets Whisper detect it). */
+ *  spoken language ('' means the system's language). */
 export type AiDictationModelDto = 'tiny' | 'base' | 'small';
 export type AiDictationDto = { model: AiDictationModelDto; language: string };
 export type AiProviderSettingsInputDto = { key?: string; clearKey?: boolean; keyRef?: string; model?: string; path?: string };

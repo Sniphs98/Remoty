@@ -121,12 +121,12 @@ sie. Der erkannte Text landet an der Cursorposition — gesendet wird nichts von
   Browser-Cache gehalten; später geht es offline. Chromiums eigene Web Speech API geht in Electron nicht (sie braucht
   Googles Server-Schlüssel).
 - *Settings → AI → Dictation*: **Modell** `tiny` (~40 MB), `base` (~80 MB, Standard) oder `small` (~250 MB, am besten für
-  Deutsch) und **Sprache** (leer = automatisch erkennen). In `ai.toml`:
+  Deutsch) und **Sprache** (leer = Systemsprache; Transformers.js erkennt die Sprache nicht selbst und würde sonst alles ins Englische übersetzen). In `ai.toml`:
 
   ```toml
   [dictation]
   model = "base"
-  language = "de"   # leer = erkennen
+  language = "de"   # leer = Systemsprache
   ```
 - macOS fragt beim ersten Mal nach dem Mikrofon (`NSMicrophoneUsageDescription` in `electron-builder.yml`).
 

@@ -36,8 +36,22 @@ export function toMono(channels: Float32Array[]): Float32Array {
   return out;
 }
 
+/** The languages Whisper knows, by ISO 639-1 code. */
+const WHISPER_LANGUAGES = new Set(
+  ('en de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba jw su yue').split(' ')
+);
+
+/** The language to tell Whisper. Transformers.js does not detect it — without one it
+ *  assumes English and translates everything else — so "detect" means the system's
+ *  language (`navigator.language`), and English when Whisper does not know that one. */
+export function resolveLanguage(setting: string, systemLocale: string | undefined): string {
+  if (setting) return setting;
+  const code = (systemLocale ?? '').toLowerCase().split(/[-_]/)[0];
+  return WHISPER_LANGUAGES.has(code) ? code : 'en';
+}
+
 export const DICTATION_LANGUAGES: { value: string; label: string }[] = [
-  { value: '', label: 'Detect automatically' },
+  { value: '', label: 'Same as the system' },
   { value: 'de', label: 'German' },
   { value: 'en', label: 'English' },
   { value: 'fr', label: 'French' },
@@ -55,6 +69,6 @@ export const DICTATION_LANGUAGES: { value: string; label: string }[] = [
 
 export const DICTATION_MODEL_OPTIONS: { value: 'tiny' | 'base' | 'small'; label: string; description: string }[] = [
   { value: 'tiny', label: 'Fast (Whisper tiny)', description: 'About 40 MB. Quick, but mishears more.' },
-  { value: 'base', label: 'Balanced (Whisper base)', description: 'About 80 MB. Good for most dictation.' },
-  { value: 'small', label: 'Accurate (Whisper small)', description: 'About 250 MB. Best for German and accents; slower.' }
+  { value: 'base', label: 'Balanced (Whisper base)', description: 'About 80 MB. Fine for English, mishears German more.' },
+  { value: 'small', label: 'Accurate (Whisper small)', description: 'About 250 MB. Best for German and technical words.' }
 ];

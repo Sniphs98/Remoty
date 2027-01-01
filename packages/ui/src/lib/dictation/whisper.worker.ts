@@ -86,7 +86,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     const pipe = await load(req.model);
     const out = await pipe(req.audio, {
       task: 'transcribe',
-      ...(req.language ? { language: req.language } : {}),
+      language: req.language,
       // Longer recordings are cut into overlapping 30-second windows.
       chunk_length_s: 30,
       stride_length_s: 5
