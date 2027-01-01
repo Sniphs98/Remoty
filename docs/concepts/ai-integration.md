@@ -117,15 +117,15 @@ sie. Der erkannte Text landet an der Cursorposition — gesendet wird nichts von
   ausgeführt von Transformers.js in einem Web Worker, per WebGPU wenn vorhanden, sonst WebAssembly (ONNX Runtime liegt
   der App bei, kein CDN). **Die Stimme verlässt den Rechner nie** und es braucht keinen API-Key — das funktioniert mit
   jedem Anbieter, auch mit den CLIs.
-- Das Modell wird beim ersten Diktat einmal von Hugging Face geladen (Fortschritt im Panel) und danach im
+- Das Modell wird beim ersten Diktat einmal von Hugging Face geladen (Fortschritt im Panel) — oder vorab mit *Download now* in den Einstellungen — und danach im
   Browser-Cache gehalten; später geht es offline. Chromiums eigene Web Speech API geht in Electron nicht (sie braucht
   Googles Server-Schlüssel).
-- *Settings → AI → Dictation*: **Modell** `tiny` (~40 MB), `base` (~80 MB, Standard) oder `small` (~250 MB, am besten für
+- *Settings → AI → Dictation*: **Modell** `tiny` (~40 MB), `base` (~80 MB) oder `small` (~250 MB, Standard, am besten für
   Deutsch) und **Sprache** (leer = Systemsprache; Transformers.js erkennt die Sprache nicht selbst und würde sonst alles ins Englische übersetzen). In `ai.toml`:
 
   ```toml
   [dictation]
-  model = "base"
+  model = "small"
   language = "de"   # leer = Systemsprache
   ```
 - macOS fragt beim ersten Mal nach dem Mikrofon (`NSMicrophoneUsageDescription` in `electron-builder.yml`).
