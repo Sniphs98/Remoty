@@ -243,6 +243,18 @@ export class BlockTracker {
     return { top, commandBottom, bottom: Math.max(bottom, commandBottom) };
   }
 
+  /** Whether the block's command still runs. With shell integration the shell says so
+   *  (C without D yet). Without it, nothing marks the end: the newest block counts as
+   *  running only while no prompt is back on the cursor's line. */
+  isRunning(block: CommandBlock): boolean {
+    if (!block.running) return false;
+    if (this.integrated) return true;
+    if (this.list[this.list.length - 1] !== block) return false;
+    const cursor = this.cursorLine();
+    const commandBottom = block.start.line + block.commandRows - 1;
+    return cursor <= commandBottom || !looksLikePrompt(this.lineText(cursor));
+  }
+
   /** How many characters the block's first row holds (prompt and command). */
   headerLength(block: CommandBlock): number {
     return this.lineText(block.start.line).length;

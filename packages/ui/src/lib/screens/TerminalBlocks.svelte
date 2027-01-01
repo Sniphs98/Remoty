@@ -166,6 +166,7 @@
     {@const hovered = hoveredId === d.block.id}
     {@const failed = d.block.exitCode !== undefined && d.block.exitCode !== 0}
     {@const ok = d.block.exitCode === 0}
+    {@const running = tracker.isRunning(d.block)}
     <!-- The block spans exactly its rows and the terminal's width; its status stripe sits
          in the padding left of the text, so nothing is drawn over a character. -->
     <div
@@ -173,7 +174,7 @@
       class:hovered
       class:failed
       class:ok
-      class:running={d.block.running}
+      class:running={running}
       class:head={d.headVisible}
       style="top: {d.top}px; height: {d.height}px; left: {Math.round(geometry.left)}px; width: {Math.round(geometry.width)}px;"
       data-testid="command-block"
@@ -181,8 +182,11 @@
     >
       <span class="block-status" class:cut-top={!d.headVisible} class:cut-bottom={!d.footVisible}></span>
       {#if d.headVisible && d.metaFits && !hovered}
-        <span class="block-meta" style="height: {d.headHeight || geometry.cell}px; right: {(d.top < 40 ? rightInset : 0) + 4}px;">
-          {#if d.block.running}
+        <span
+          class="block-meta"
+          style="height: {(d.headHeight || geometry.cell) - 1}px; right: {(d.top < 40 ? rightInset : 0) + 4}px; --spin: {Math.max(6, Math.min(9, Math.floor(geometry.cell * 0.5)))}px;"
+        >
+          {#if running}
             <span class="meta-spinner"></span>
           {:else if failed}
             <span class="meta-fail">exit {d.block.exitCode}</span>
@@ -301,9 +305,10 @@
   .block.running .block-status {
     animation: breathe 1.4s ease-in-out infinite;
   }
+  /* Below the hairline (1px), centred on the command's row. */
   .block-meta {
     position: absolute;
-    top: 0;
+    top: 1px;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -318,9 +323,11 @@
   .meta-fail {
     color: var(--status-crit);
   }
+  /* Sized from the row height, so it never reaches the hairline on a small font. */
   .meta-spinner {
-    width: 9px;
-    height: 9px;
+    box-sizing: border-box;
+    width: var(--spin);
+    height: var(--spin);
     border-radius: 9999px;
     border: 1.5px solid color-mix(in srgb, var(--accent) 30%, transparent);
     border-top-color: var(--accent);
