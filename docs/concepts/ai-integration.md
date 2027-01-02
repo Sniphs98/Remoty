@@ -126,11 +126,23 @@ sie. Der erkannte Text landet an der Cursorposition — gesendet wird nichts von
 
   ```toml
   [dictation]
-  engine = "local"  # oder "openai"
+  engine = "local"  # oder "tinyasr", "openai"
   model = "small"
   language = "de"   # leer = Systemsprache
   ```
-- **Alternativ OpenAI** (*Recognition → OpenAI (cloud)*, `engine = "openai"`): die Aufnahme (Opus/WebM) geht über den
+- **Live beim Sprechen:** der Text erscheint schon während der Aufnahme an der Cursorposition (das Feld ist solange
+  schreibgeschützt); ✓ ersetzt ihn durch das Endergebnis, Esc/✕ stellt das Feld wieder her. Die Aufnahme läuft über
+  ein AudioWorklet mit 16 kHz (`Recording.onPcm`).
+  - **TinyASR** (*On this computer, live*, `engine = "tinyasr"`): Telegrams Streaming-Erkennung
+    ([tinyasr](https://github.com/dkaraush/tinyasr), Apache-2.0, die WebAssembly-Builds liegen in
+    `ui/src/lib/dictation/tinyasr/`), dieselbe Bibliothek wie ihre [Testseite](https://dkaraush.github.io/tinyasr/web/).
+    Ein Modell pro Sprachgruppe (~32 MB, Deutsch: `fr-de.tzf`) plus Silero-VAD, aus `models.json` auf Hugging Face nach der
+    Versionsregel gewählt und im Cache API gehalten. Läuft auf der CPU (ein Thread), in Echtzeit auch auf langsamen
+    Rechnern; Server- und Tool-Namen gehen als Kontext mit (`tinyasr_session_set_context`).
+  - **Whisper:** alle 2 s neuer Sprache eine Vorschau über die ganze Aufnahme (immer nur eine gleichzeitig; ein
+    langsamer Rechner zeigt entsprechend seltener etwas), am Ende der normale Durchlauf.
+  - **OpenAI:** kein Live-Text, das Ergebnis kommt beim Stoppen.
+ (*Recognition → OpenAI (cloud)*, `engine = "openai"`): die Aufnahme (Opus/WebM) geht über den
   Main-Prozess an `/v1/audio/transcriptions` (`gpt-4o-transcribe`, `core/ai/transcribe.ts`) mit dem OpenAI-API-Key aus
   *Settings → AI*; der Key bleibt im Main-Prozess. Ein Vokabel-Hinweis (Proxmox, kubectl, nginx …) geht als `prompt` mit.
   Versteht deutlich besser als Whisper lokal, kostet aber pro Minute und die Stimme verlässt den Rechner. Funktioniert

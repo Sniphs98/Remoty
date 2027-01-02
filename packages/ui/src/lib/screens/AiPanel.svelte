@@ -6,7 +6,7 @@
   // and an older one can be picked up again from the list at any time.
   import { onMount, tick } from 'svelte';
   import { Icon } from '$lib/theme';
-  import { events, type AiAutoApproveDto, type AiProviderDto, type AiSettingsDto, type AiCommandDto, type AiEntryDto, type AiProblemDto, type AiShellContextDto } from '$lib/bindings';
+  import { events, type AiAutoApproveDto, type AiProviderDto, type AiSettingsDto, type AiDictationModelDto, type AiDictationEngineDto, type AiCommandDto, type AiEntryDto, type AiProblemDto, type AiShellContextDto } from '$lib/bindings';
   import {
     aiCancel,
     aiContinue,
@@ -32,7 +32,8 @@
   import Select from '$lib/components/Select.svelte';
   import { AUTO_APPROVE_CHIP_OPTIONS, AUTO_APPROVE_HINT, nextToRunAlone } from './aiApproval';
   import { providerOptions } from './aiProviders';
-  import { onModelProgress, preloadModel, Recording, transcribe, type LoadProgress } from '$lib/dictation/dictation';
+  import { onModelProgress, preloadModel, Recording, transcribe } from '$lib/dictation/dictation';
+  import { onTinyAsrProgress, TinyAsrSession } from '$lib/dictation/tinyasr';
   import { formatElapsed, insertDictation, isNoise, resolveLanguage } from '$lib/dictation/text';
 
   let {
@@ -93,33 +94,79 @@
   // card left over from another day waits for a click.
   const live = new Set<string>();
 
-  // Dictation: the microphone button records, Whisper on this computer turns it into text
-  // at the caret. Nothing is sent by itself.
+  // Dictation: the microphone button records and the words appear at the caret while the
+  // user speaks (TinyASR streams them; Whisper previews every couple of seconds; OpenAI
+  // only at the end). The final pass replaces the preview. Nothing is sent by itself.
   let dictation = $state<'idle' | 'recording' | 'transcribing'>('idle');
   let recording: Recording | null = null;
+  let tinySession: TinyAsrSession | null = null;
   let recordStart = 0;
   let elapsed = $state(0);
   let level = $state(0);
   let meterFrame = 0;
-  let modelLoad = $state<LoadProgress | null>(null);
+  let modelLoad = $state<number | null>(null);
+  // The message box as it was when dictation started, and where the words go.
+  let anchor: { text: string; start: number; end: number } | null = null;
+
+  const dictationSettings = (): { engine: AiDictationEngineDto; model: AiDictationModelDto; language: string } =>
+    settings?.dictation ?? { engine: 'local', model: 'small', language: '' };
+
+  /** Shows `spoken` at the anchor (the preview while recording, the result at the end). */
+  function showSpoken(spoken: string): number {
+    if (!anchor) return draft.length;
+    const next = insertDictation(anchor.text, anchor.start, anchor.end, isNoise(spoken) ? '' : spoken);
+    draft = next.value;
+    return next.caret;
+  }
 
   async function startDictation(): Promise<void> {
     if (dictation !== 'idle') return;
     error = '';
-    const { model, engine } = settings?.dictation ?? { model: 'small' as const, engine: 'local' as const };
+    const { model, engine, language } = dictationSettings();
     try {
       recording = await Recording.start();
     } catch (e) {
       error = message(e);
       return;
     }
+    const rec = recording;
+    anchor = { text: draft, start: input?.selectionStart ?? draft.length, end: input?.selectionEnd ?? draft.length };
     dictation = 'recording';
     recordStart = performance.now();
     elapsed = 0;
-    if (engine !== 'openai') {
+    const lang = resolveLanguage(language, navigator.language);
+    if (engine === 'tinyasr') {
+      const session = new TinyAsrSession(
+        lang,
+        (spoken) => {
+          if (recording === rec) showSpoken([spoken.committed, spoken.partial].filter(Boolean).join(' '));
+        },
+        (msg) => (error = `Dictation failed: ${msg}`)
+      );
+      tinySession = session;
+      rec.onPcm = (pcm) => session.push(pcm);
+    } else if (engine === 'local') {
       preloadModel(model).catch(() => {
         // Reported by the transcription that follows.
       });
+      // A preview of everything said so far, every two seconds of new speech, one at a
+      // time; a slow computer simply previews less often.
+      let previewing = false;
+      let previewedAt = 0;
+      rec.onPcm = () => {
+        const samples = rec.samples();
+        if (previewing || samples.length - previewedAt < 32_000) return;
+        previewing = true;
+        previewedAt = samples.length;
+        transcribe(samples, model, lang)
+          .then((text) => {
+            if (recording === rec) showSpoken(text);
+          })
+          .catch(() => {
+            // The final pass reports errors.
+          })
+          .finally(() => (previewing = false));
+      };
     }
     const tickMeter = (): void => {
       if (!recording) return;
@@ -139,35 +186,38 @@
     const rec = recording;
     if (!rec || dictation !== 'recording') return;
     recording = null;
+    const session = tinySession;
+    tinySession = null;
     endMeter();
     dictation = 'transcribing';
-    const { model, language, engine } = settings?.dictation ?? { model: 'small' as const, language: '', engine: 'local' as const };
+    const { model, language, engine } = dictationSettings();
     const seconds = (performance.now() - recordStart) / 1000;
     try {
-      const blob = await rec.stop();
+      const { blob, samples } = await rec.stop();
       // Under half a second: a misclick, nothing to hear.
-      if (seconds < 0.5 || !blob.size) return;
-      let text: string;
-      if (engine === 'openai') {
-        // OpenAI detects the language well; a chosen one still helps.
-        text = await aiTranscribe(new Uint8Array(await blob.arrayBuffer()), blob.type, language);
-      } else {
-        const audio = await Recording.samples(blob);
-        if (audio.length < 8000) return;
-        text = await transcribe(audio, model, resolveLanguage(language, navigator.language));
+      if (seconds < 0.5) {
+        session?.cancel();
+        showSpoken('');
+        return;
       }
-      if (isNoise(text)) return;
-      const el = input;
-      const start = el?.selectionStart ?? draft.length;
-      const end = el?.selectionEnd ?? draft.length;
-      const next = insertDictation(draft, start, end, text);
-      draft = next.value;
+      let text: string;
+      if (engine === 'tinyasr' && session) {
+        text = await session.finish();
+      } else if (engine === 'openai') {
+        // OpenAI detects the language well; a chosen one still helps.
+        text = blob.size ? await aiTranscribe(new Uint8Array(await blob.arrayBuffer()), blob.type, language) : '';
+      } else {
+        text = samples.length >= 8000 ? await transcribe(samples, model, resolveLanguage(language, navigator.language)) : '';
+      }
+      const caret = showSpoken(text);
       await tick();
-      el?.focus();
-      el?.setSelectionRange(next.caret, next.caret);
+      input?.focus();
+      input?.setSelectionRange(caret, caret);
     } catch (e) {
+      // Keep what the preview showed; the user can fix it by hand.
       error = `Dictation failed: ${message(e)}`;
     } finally {
+      anchor = null;
       dictation = 'idle';
     }
   }
@@ -175,6 +225,10 @@
   function cancelDictation(): void {
     recording?.cancel();
     recording = null;
+    tinySession?.cancel();
+    tinySession = null;
+    showSpoken('');
+    anchor = null;
     endMeter();
     dictation = 'idle';
   }
@@ -333,7 +387,8 @@
       });
 
     void loadSettings();
-    const offProgress = onModelProgress((p) => (modelLoad = p));
+    const offProgress = onModelProgress((p) => (modelLoad = p ? p.progress : null));
+    const offTinyProgress = onTinyAsrProgress((p) => (modelLoad = p));
 
     void (async () => {
       await refreshList();
@@ -347,6 +402,7 @@
       gone = true;
       off?.();
       offProgress();
+      offTinyProgress();
       capturing?.controller.abort();
       cancelDictation();
     };
@@ -354,7 +410,7 @@
 
   async function send(): Promise<void> {
     const text = draft.trim();
-    if (!text || sending || running) return;
+    if (!text || sending || running || dictation !== 'idle') return;
     sending = true;
     error = '';
     try {
@@ -374,11 +430,6 @@
   }
 
   function onKeydown(event: KeyboardEvent): void {
-    if (dictation === 'recording' && event.key === 'Escape') {
-      event.preventDefault();
-      cancelDictation();
-      return;
-    }
     // Ctrl+Shift+Space (⌘⇧Space on macOS): start or finish dictating.
     if (event.code === 'Space' && event.shiftKey && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
@@ -465,6 +516,18 @@
   const pill =
     'inline-flex items-center gap-1 rounded-full border border-default px-2.5 py-1 text-xs font-medium text-muted transition hover:border-strong hover:bg-accent hover:text-accent-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus';
 </script>
+
+<!-- Esc discards a recording wherever the focus is (after a click on the microphone it is
+     on the button, not in the message box). -->
+<svelte:window
+  onkeydown={(e) => {
+    if (dictation === 'recording' && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelDictation();
+    }
+  }}
+/>
 
 <aside class="flex h-full w-full flex-col bg-surface-panel" aria-label="AI helper" data-testid="ai-panel">
   <header class="flex items-center gap-1 border-b border-default px-3 py-2">
@@ -640,7 +703,8 @@
           bind:value={draft}
           onkeydown={onKeydown}
           rows="2"
-          placeholder={problem ? 'Reply…' : 'Describe the problem…'}
+          readonly={dictation !== 'idle'}
+          placeholder={dictation === 'recording' ? 'Listening…' : problem ? 'Reply…' : 'Describe the problem…'}
           class="block max-h-40 min-h-[2.5rem] w-full resize-none bg-transparent px-1.5 py-1 text-sm text-fg outline-none placeholder:text-faint"
         ></textarea>
         <div class="mt-1 flex items-center gap-1">
@@ -650,7 +714,7 @@
               <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-status-crit" aria-hidden="true"></span>
               <span class="flex h-4 items-center gap-[2px]" aria-hidden="true">
                 {#each [0.5, 0.8, 1, 0.7, 0.9, 0.6, 0.85] as k, i (i)}
-                  <span class="w-[3px] rounded-full bg-fg transition-[height] duration-75" style="height: {Math.max(3, Math.round(16 * Math.min(1, level * k * 2.5)))}px"></span>
+                  <span class="w-[3px] rounded-full bg-fg transition-[height] duration-75" style="height: {Math.max(3, Math.round(16 * Math.min(1, level * k * 1.5)))}px"></span>
                 {/each}
               </span>
               <span class="truncate">Listening · {formatElapsed(elapsed)}</span>
@@ -667,7 +731,7 @@
             {#if dictation === 'transcribing'}
               <span class="flex min-w-0 flex-1 items-center gap-2 px-1.5 text-xs text-muted" role="status" data-testid="ai-dictation-busy">
                 <span class="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent"></span>
-                <span class="truncate">{modelLoad && settings?.dictation?.engine !== 'openai' ? `Downloading the speech model (first time only)… ${Math.round(modelLoad.progress)}%` : 'Transcribing…'}</span>
+                <span class="truncate">{modelLoad !== null && settings?.dictation?.engine !== 'openai' ? `Downloading the speech model (first time only)… ${Math.round(modelLoad)}%` : 'Transcribing…'}</span>
               </span>
             {:else}
               {#if settings}

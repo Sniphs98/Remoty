@@ -4,7 +4,6 @@
 
 import type { AiDictationModelDto } from '$lib/bindings';
 import { MODEL_REPO, type WorkerRequest, type WorkerResponse } from './protocol';
-import { toMono } from './text';
 
 const SAMPLE_RATE = 16_000;
 
@@ -93,13 +92,24 @@ export function transcribe(audio: Float32Array, model: AiDictationModelDto, lang
   });
 }
 
-/** One recording from the microphone. */
+// Forwards the microphone's samples, 128 at a time, from the audio thread.
+const PCM_WORKLET = `class Pcm extends AudioWorkletProcessor {
+  process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+}
+registerProcessor('remoty-pcm', Pcm);`;
+
+/** One recording from the microphone: 16 kHz mono samples as they come (for live
+ *  recognition and Whisper), and the compressed audio (Opus in WebM, for OpenAI). */
 export class Recording {
+  private pcm: Float32Array[] = [];
+  private pcmLength = 0;
+  /** Called with each batch of new samples (about 0.1 s). */
+  onPcm: ((pcm: Float32Array) => void) | null = null;
+
   private constructor(
     private stream: MediaStream,
     private recorder: MediaRecorder,
     private chunks: Blob[],
-    private analyser: AnalyserNode,
     private context: AudioContext
   ) {}
 
@@ -121,21 +131,49 @@ export class Recording {
       if (e.data.size) chunks.push(e.data);
     };
     recorder.start();
-    const context = new AudioContext();
-    const analyser = context.createAnalyser();
-    analyser.fftSize = 512;
-    context.createMediaStreamSource(stream).connect(analyser);
-    return new Recording(stream, recorder, chunks, analyser, context);
+    // The audio graph runs at 16 kHz: the browser resamples the microphone.
+    const context = new AudioContext({ sampleRate: SAMPLE_RATE });
+    const source = context.createMediaStreamSource(stream);
+    const rec = new Recording(stream, recorder, chunks, context);
+    const moduleUrl = URL.createObjectURL(new Blob([PCM_WORKLET], { type: 'text/javascript' }));
+    try {
+      await context.audioWorklet.addModule(moduleUrl);
+    } finally {
+      URL.revokeObjectURL(moduleUrl);
+    }
+    const node = new AudioWorkletNode(context, 'remoty-pcm');
+    // Batches of ~0.1 s, so live recognition isn't woken 125 times a second.
+    let batch: Float32Array[] = [];
+    let batchLength = 0;
+    node.port.onmessage = (e: MessageEvent<Float32Array>) => {
+      batch.push(e.data);
+      batchLength += e.data.length;
+      if (batchLength < 1600) return;
+      const out = concat(batch, batchLength);
+      batch = [];
+      batchLength = 0;
+      rec.pcm.push(out);
+      rec.pcmLength += out.length;
+      let sum = 0;
+      for (const v of out) sum += v * v;
+      rec.loudness = Math.sqrt(sum / out.length);
+      rec.onPcm?.(out);
+    };
+    source.connect(node);
+    return rec;
   }
 
-  private buffer = new Float32Array(512);
+  /** RMS of the latest 0.1 s. */
+  private loudness = 0;
 
   /** How loud it is right now, 0–1, for the level meter. */
   level(): number {
-    this.analyser.getFloatTimeDomainData(this.buffer);
-    let sum = 0;
-    for (const v of this.buffer) sum += v * v;
-    return Math.min(1, Math.sqrt(sum / this.buffer.length) * 4);
+    return Math.min(1, this.loudness * 4);
+  }
+
+  /** The samples recorded so far (a copy). */
+  samples(): Float32Array {
+    return concat(this.pcm, this.pcmLength);
   }
 
   private release(): void {
@@ -143,29 +181,29 @@ export class Recording {
     void this.context.close().catch(() => {});
   }
 
-  /** Ends the recording: the compressed audio as recorded (Opus in WebM, for OpenAI). */
-  async stop(): Promise<Blob> {
+  /** Ends the recording: the compressed audio, and all samples. */
+  async stop(): Promise<{ blob: Blob; samples: Float32Array }> {
     const done = new Promise<void>((resolve) => (this.recorder.onstop = () => resolve()));
     if (this.recorder.state !== 'inactive') this.recorder.stop();
     await done;
+    this.onPcm = null;
     this.release();
-    return new Blob(this.chunks, { type: this.recorder.mimeType });
-  }
-
-  /** 16 kHz mono samples, as Whisper wants them. */
-  static async samples(blob: Blob): Promise<Float32Array> {
-    if (!blob.size) return new Float32Array();
-    const decoder = new AudioContext({ sampleRate: SAMPLE_RATE });
-    try {
-      const audio = await decoder.decodeAudioData(await blob.arrayBuffer());
-      return toMono(Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i)));
-    } finally {
-      void decoder.close().catch(() => {});
-    }
+    return { blob: new Blob(this.chunks, { type: this.recorder.mimeType }), samples: this.samples() };
   }
 
   cancel(): void {
+    this.onPcm = null;
     if (this.recorder.state !== 'inactive') this.recorder.stop();
     this.release();
   }
+}
+
+function concat(parts: Float32Array[], length: number): Float32Array {
+  const out = new Float32Array(length);
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
 }

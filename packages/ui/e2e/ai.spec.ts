@@ -615,8 +615,27 @@ test.describe('dictation', () => {
         }
         terminate(): void {}
       }
+      // TinyASR: words while the audio comes, the final text at the end.
+      const tiny: unknown[] = [];
+      win.__tinyasr = tiny;
+      class FakeTinyAsr extends EventTarget {
+        onmessage: ((e: MessageEvent) => void) | null = null;
+        onerror: ((e: ErrorEvent) => void) | null = null;
+        audio = 0;
+        postMessage(msg: { type: string; id?: number; lang?: string; pcm?: Float32Array }): void {
+          if (msg.type !== 'audio') tiny.push({ type: msg.type, lang: msg.lang });
+          const reply = (data: unknown): void => void setTimeout(() => this.onmessage?.(new MessageEvent('message', { data })), 5);
+          if (msg.type === 'audio') {
+            this.audio += msg.pcm?.length ?? 0;
+            reply({ type: 'live', committed: 'Prüf mal', partial: this.audio > 8000 ? 'den Server' : '' });
+          } else if (msg.type === 'finish') reply({ type: 'final', id: msg.id, text: `Prüf mal den Proxmox-Server. (${Math.round(this.audio / 1600)})` });
+        }
+        terminate(): void {}
+      }
       window.Worker = function (url: string | URL, options?: WorkerOptions) {
-        return String(url).includes('whisper.worker') ? new FakeWhisper() : new RealWorker(url, options);
+        if (String(url).includes('whisper.worker')) return new FakeWhisper();
+        if (String(url).includes('tinyasr.worker')) return new FakeTinyAsr();
+        return new RealWorker(url, options);
       } as unknown as typeof Worker;
     });
   }
@@ -645,6 +664,36 @@ test.describe('dictation', () => {
     expect(requests[1].samples).toBeGreaterThan(12_000);
     // Nothing is sent by itself.
     expect(await page.evaluate(() => (window as unknown as Win).__aiSends)).toEqual([]);
+  });
+
+  test('with TinyASR, the words appear while speaking and the final text replaces them', async ({ page }) => {
+    await fakeWhisper(page);
+    await boot(page, { dictationEngine: 'tinyasr' });
+    await page.getByRole('button', { name: 'Open the AI helper' }).click();
+    const panel = page.getByTestId('ai-panel');
+    const box = panel.getByPlaceholder(/Describe the problem…|Listening…/);
+    await box.fill('Hallo.');
+    await panel.getByTestId('ai-dictate').click();
+    // Live, before stopping.
+    await expect(box).toHaveValue('Hallo. Prüf mal den Server', { timeout: 5000 });
+    await panel.getByRole('button', { name: 'Stop dictating and insert the text' }).click();
+    await expect(box).toHaveValue(/^Hallo\. Prüf mal den Proxmox-Server\. \(\d+\)$/);
+    const tiny = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__tinyasr)) as { type: string; lang?: string }[];
+    expect(tiny).toEqual([{ type: 'start', lang: 'en' }, { type: 'finish' }]);
+    expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)).toEqual([]);
+  });
+
+  test('discarding a live recording puts the message box back as it was', async ({ page }) => {
+    await fakeWhisper(page);
+    await boot(page, { dictationEngine: 'tinyasr' });
+    await page.getByRole('button', { name: 'Open the AI helper' }).click();
+    const panel = page.getByTestId('ai-panel');
+    const box = panel.getByPlaceholder(/Describe the problem…|Listening…/);
+    await box.fill('Hallo.');
+    await panel.getByTestId('ai-dictate').click();
+    await expect(box).toHaveValue(/Prüf mal/);
+    await page.keyboard.press('Escape');
+    await expect(box).toHaveValue('Hallo.');
   });
 
   test('with OpenAI chosen, the recording goes to the main process instead of Whisper', async ({ page }) => {

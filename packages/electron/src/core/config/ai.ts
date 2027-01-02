@@ -46,9 +46,10 @@ export interface AiProviderSettings {
 export const DICTATION_MODELS = ['tiny', 'base', 'small', 'turbo'] as const;
 export type DictationModel = (typeof DICTATION_MODELS)[number];
 
-/** Where speech becomes text: Whisper on this computer, or OpenAI's API (better, but
- *  the recording leaves the computer and needs an OpenAI API key). */
-export const DICTATION_ENGINES = ['local', 'openai'] as const;
+/** Where speech becomes text: Whisper on this computer, TinyASR on this computer (live
+ *  while speaking, small models), or OpenAI's API (better, but the recording leaves the
+ *  computer and needs an OpenAI API key). */
+export const DICTATION_ENGINES = ['local', 'tinyasr', 'openai'] as const;
 export type DictationEngine = (typeof DICTATION_ENGINES)[number];
 
 export interface DictationSettings {

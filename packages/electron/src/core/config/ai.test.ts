@@ -10,6 +10,7 @@ describe('dictationFrom', () => {
   it('keeps a known model and a language code', () => {
     expect(dictationFrom({ engine: 'openai', model: 'small', language: 'de' })).toEqual({ engine: 'openai', model: 'small', language: 'de' });
     expect(dictationFrom({ model: 'tiny', language: '' })).toEqual({ engine: 'local', model: 'tiny', language: '' });
+    expect(dictationFrom({ engine: 'tinyasr', model: 'turbo' })).toEqual({ engine: 'tinyasr', model: 'turbo', language: '' });
   });
 
   it('fills what an update leaves out from the current settings', () => {

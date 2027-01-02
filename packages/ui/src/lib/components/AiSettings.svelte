@@ -16,8 +16,9 @@
   import { AUTO_APPROVE_OPTIONS, AUTO_APPROVE_HINT } from '$lib/screens/aiApproval';
   import { aiChatgptCancelLogin, aiChatgptLogin, aiChatgptLogout, aiCliStatus, aiSaveSettings, aiSettings, aiTest } from '$lib/ipc/commands';
   import { openExternal } from '$lib/ipc/openExternal';
-  import { DICTATION_LANGUAGES, DICTATION_MODEL_OPTIONS } from '$lib/dictation/text';
+  import { DICTATION_LANGUAGES, DICTATION_MODEL_OPTIONS, resolveLanguage } from '$lib/dictation/text';
   import { isModelCached, onModelProgress, preloadModel } from '$lib/dictation/dictation';
+  import { isTinyAsrCached, onTinyAsrProgress, preloadTinyAsr } from '$lib/dictation/tinyasr';
   import type { AiAutoApproveDto, AiChatgptAccountDto, AiDictationEngineDto, AiDictationModelDto, AiCliProviderDto, AiCliStatusDto, AiProviderDto } from '$lib/bindings';
 
   type Form = { hasKey: boolean; from1P: boolean; keyRef: string; key: string; model: string; defaultModel: string; path: string };
@@ -62,39 +63,49 @@
   let replyToResult = $state(true);
   let autoApprove = $state<AiAutoApproveDto>('off');
   let dictationModel = $state<AiDictationModelDto>('small');
-  // Whether the chosen speech model is on this computer yet; "Download now" fetches it
-  // ahead of the first dictation.
-  let modelState = $state<{ kind: 'checking' | 'missing' | 'ready' } | { kind: 'downloading'; progress: number } | { kind: 'error'; text: string }>({ kind: 'checking' });
-  $effect(() => {
-    const m = dictationModel;
-    modelState = { kind: 'checking' };
-    void isModelCached(m).then((cached) => {
-      if (dictationModel === m && modelState.kind === 'checking') modelState = { kind: cached ? 'ready' : 'missing' };
-    });
-  });
-
-  async function downloadModel(): Promise<void> {
-    const m = dictationModel;
-    modelState = { kind: 'downloading', progress: 0 };
-    const off = onModelProgress((p) => {
-      if (p && dictationModel === m) modelState = { kind: 'downloading', progress: p.progress };
-    });
-    try {
-      await preloadModel(m);
-      if (dictationModel === m) modelState = { kind: 'ready' };
-    } catch (e) {
-      if (dictationModel === m) modelState = { kind: 'error', text: message(e) };
-    } finally {
-      off();
-    }
-  }
   // The Select needs a non-empty value; '' (the system's language) travels as 'auto'.
   let dictationLanguage = $state('auto');
   let dictationEngine = $state<AiDictationEngineDto>('local');
   const ENGINE_OPTIONS: { value: AiDictationEngineDto; label: string; description: string }[] = [
     { value: 'local', label: 'On this computer (Whisper)', description: 'Private and free; your voice never leaves the computer.' },
-    { value: 'openai', label: 'OpenAI (cloud)', description: 'Understands best, like ChatGPT. Needs an OpenAI API key; billed per minute.' }
+    { value: 'tinyasr', label: 'On this computer, live (TinyASR)', description: 'Words appear while you speak. About 32 MB per language, fast on any CPU.' },
+    { value: 'openai', label: 'OpenAI (cloud)', description: 'Understands best, like ChatGPT; the text comes when you stop. Needs an OpenAI API key; billed per minute.' }
   ];
+  const tinyLang = $derived(resolveLanguage(dictationLanguage === 'auto' ? '' : dictationLanguage, navigator.language));
+  // What has to be downloaded for the chosen recognition: a Whisper model, or TinyASR's
+  // model for the language.
+  const modelKey = $derived(dictationEngine === 'tinyasr' ? `tinyasr:${tinyLang}` : `whisper:${dictationModel}`);
+  // Whether it is on this computer yet; "Download now" fetches it ahead of the first dictation.
+  let modelState = $state<{ kind: 'checking' | 'missing' | 'ready' } | { kind: 'downloading'; progress: number } | { kind: 'error'; text: string }>({ kind: 'checking' });
+  $effect(() => {
+    const key = modelKey;
+    modelState = { kind: 'checking' };
+    const check = key.startsWith('tinyasr:') ? isTinyAsrCached() : isModelCached(dictationModel);
+    void check.then((cached) => {
+      if (modelKey === key && modelState.kind === 'checking') modelState = { kind: cached ? 'ready' : 'missing' };
+    });
+  });
+
+  async function downloadModel(): Promise<void> {
+    const key = modelKey;
+    modelState = { kind: 'downloading', progress: 0 };
+    const tiny = key.startsWith('tinyasr:');
+    const off = tiny
+      ? onTinyAsrProgress((p) => {
+          if (p !== null && modelKey === key) modelState = { kind: 'downloading', progress: p };
+        })
+      : onModelProgress((p) => {
+          if (p && modelKey === key) modelState = { kind: 'downloading', progress: p.progress };
+        });
+    try {
+      await (tiny ? preloadTinyAsr(tinyLang) : preloadModel(dictationModel));
+      if (modelKey === key) modelState = { kind: 'ready' };
+    } catch (e) {
+      if (modelKey === key) modelState = { kind: 'error', text: message(e) };
+    } finally {
+      off();
+    }
+  }
   const languageOptions = DICTATION_LANGUAGES.map((l) => ({ ...l, value: l.value || 'auto' }));
   let forms = $state<Record<AiProviderDto, Form>>({
     anthropic: empty('claude-opus-5-5'),
@@ -464,8 +475,14 @@
         </div>
       {:else}
         <p class="text-xs text-muted">
-          Whisper runs right on this computer — your voice never leaves it. The model is downloaded from Hugging Face the
-          first time, then works offline.
+          {#if dictationEngine === 'tinyasr'}
+            TinyASR (from Telegram) runs right on this computer and writes while you speak — your voice never leaves it.
+            Its model for {DICTATION_LANGUAGES.find((l) => l.value === tinyLang)?.label ?? tinyLang} is downloaded from
+            Hugging Face the first time, then works offline.
+          {:else}
+            Whisper runs right on this computer and previews the text while you speak — your voice never leaves it. The
+            model is downloaded from Hugging Face the first time, then works offline.
+          {/if}
         </p>
         <div class="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="ai-dictation-model">
           {#if modelState.kind === 'ready'}
