@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import type { AiBackend, TurnRequest, TurnResult } from './backend.js';
 import {
+  activity,
   answerCalls,
   answerText,
   childEnv,
@@ -167,7 +168,8 @@ export function claudeCliBackend(workDir: () => string): AiBackend {
         cwd: dir,
         signal: req.signal,
         env: childEnv(path),
-        onStdout: lineSplitter(streamer.onLine)
+        onStdout: activity(req, lineSplitter(streamer.onLine)),
+        onStderr: (chunk) => req.onActivity?.(lastLine(chunk))
       });
       return { code: out.code, result: parseClaudeResult(out.stdout), stderr: out.stderr, sessionId };
     } finally {

@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 
-import { type AiSettings, modelFor } from '../config/ai.js';
+import { type AiSettings, modelFor, PROVIDER_NAMES } from '../config/ai.js';
 import type { AiBackend } from './backend.js';
 import { shortenOutput } from './history.js';
 import { maskSecrets } from './mask.js';
@@ -43,6 +43,21 @@ export interface EngineDeps {
   /** Exact values to take out of anything sent for this host (its stored password). */
   secretsFor(hostKey: string): string[];
   emit(event: EngineEvent): void;
+  /** How long a provider may send nothing at all before the turn gives up (tests). */
+  idleTimeoutMs?: number;
+}
+
+/** A provider that sends nothing for this long — no text, no stream event, no line of
+ *  CLI output — is taken to hang, and the turn stops with an error instead of
+ *  "Thinking…" forever. A long answer that is still arriving is never cut off. */
+export const TURN_IDLE_TIMEOUT_MS = 3 * 60_000;
+
+/** The turn's error when the provider went quiet. */
+export function idleMessage(provider: AiProviderId, idleMs: number, note: string): string {
+  const minutes = Math.round(idleMs / 60_000);
+  const span = minutes >= 1 ? `${minutes} minute${minutes === 1 ? '' : 's'}` : `${Math.round(idleMs / 1000)} seconds`;
+  const said = note ? ` It last said: ${note}` : '';
+  return `${PROVIDER_NAMES[provider]} sent nothing for ${span}, so Remoty stopped waiting.${said} Try again, or use Test in Settings → AI.`;
 }
 
 export const NEW_PROBLEM_TITLE = 'New problem';
@@ -67,6 +82,14 @@ export function titleFrom(text: string): string {
   const cut = line.slice(0, 60);
   const space = cut.lastIndexOf(' ');
   return `${space > 30 ? cut.slice(0, space) : cut}…`;
+}
+
+/** Rejects once `signal` aborts. */
+function aborted(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    if (signal.aborted) reject(new Error('stopped'));
+    else signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true });
+  });
 }
 
 export function errorMessage(err: unknown): string {
@@ -231,6 +254,8 @@ export class AiEngine {
     const controller = new AbortController();
     this.running.set(problemId, controller);
     this.deps.emit({ type: 'turnStart', problemId });
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    let timedOut: { provider: AiProviderId; note: string } | undefined;
     try {
       const settings = await this.deps.settings();
       const provider = settings.provider;
@@ -239,16 +264,37 @@ export class AiEngine {
       const apiKey = usesApiKey(provider) ? await this.deps.apiKey(settings, provider) : '';
       const problem = this.requireProblem(problemId);
       const session = cli ? store.cliSession(problemId, provider) : undefined;
-      const result = await this.deps.backends[provider].turn({
+      const idleMs = this.deps.idleTimeoutMs ?? TURN_IDLE_TIMEOUT_MS;
+      let note = '';
+      const alive = (): void => {
+        clearTimeout(idle);
+        idle = setTimeout(() => {
+          timedOut = { provider, note };
+          controller.abort();
+        }, idleMs);
+      };
+      alive();
+      const turn = this.deps.backends[provider].turn({
         apiKey,
         model,
         system: problem.systemPrompt,
         entries: store.entries(problemId),
         commands: store.commands(problemId),
         signal: controller.signal,
-        onText: (delta) => this.deps.emit({ type: 'text', problemId, delta }),
+        onText: (delta) => {
+          alive();
+          this.deps.emit({ type: 'text', problemId, delta });
+        },
+        onActivity: (line) => {
+          if (line) note = line;
+          alive();
+        },
         ...(cli ? { cliPath: settings[provider].path, ...(session ? { session } : {}) } : {})
       });
+      // Stopping (or giving up) ends the turn even if the backend does not let go.
+      turn.catch(() => {});
+      const result = await Promise.race([turn, aborted(controller.signal)]);
+      clearTimeout(idle);
       store.addUsage(problemId, result.usage.input, result.usage.output);
       const entry = store.appendEntry(problemId, {
         kind: 'assistant',
@@ -287,8 +333,10 @@ export class AiEngine {
         void this.review(problemId, entry.id, { apiKey, model, provider, cliPath: cli ? settings[provider].path : undefined });
       }
     } catch (err) {
-      if (!controller.signal.aborted) this.deps.emit({ type: 'error', problemId, message: errorMessage(err) });
+      if (timedOut) this.deps.emit({ type: 'error', problemId, message: idleMessage(timedOut.provider, this.deps.idleTimeoutMs ?? TURN_IDLE_TIMEOUT_MS, timedOut.note) });
+      else if (!controller.signal.aborted) this.deps.emit({ type: 'error', problemId, message: errorMessage(err) });
     } finally {
+      clearTimeout(idle);
       this.running.delete(problemId);
       this.deps.emit({ type: 'turnEnd', problemId });
     }

@@ -109,6 +109,7 @@ export const anthropicBackend: AiBackend = {
       { signal: req.signal }
     );
     stream.on('text', (delta) => req.onText(delta));
+    stream.on('streamEvent', () => req.onActivity?.());
     const message = await stream.finalMessage();
 
     let content = afterFallback(message.content);
