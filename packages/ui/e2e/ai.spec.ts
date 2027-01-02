@@ -796,6 +796,26 @@ test.describe('dictation', () => {
     ]);
   });
 
+  test('Settings → AI tests the microphone: level while speaking, a verdict, and playback', async ({ page }) => {
+    await fakeWhisper(page);
+    await page.goto('/');
+    await boot(page);
+    const settings = await openSettings(page);
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'AI', exact: true }).click();
+    const mic = settings.getByTestId('ai-mic-check');
+    await mic.getByRole('button', { name: 'Test the microphone' }).click();
+    await expect(mic.getByRole('meter', { name: 'Microphone level' })).toBeVisible();
+    await settings.waitForTimeout(1500);
+    await mic.getByRole('button', { name: 'Stop the microphone test' }).click();
+    const result = mic.getByTestId('ai-mic-result');
+    await expect(result).toBeVisible();
+    // The test browser's fake microphone beeps: something is heard, whatever the verdict.
+    expect(await result.getAttribute('data-verdict')).not.toBe('silent');
+    await expect(result).toContainText(/voice -?\d+ dB, background -?\d+ dB/);
+    await expect(mic.getByRole('button', { name: 'Play the recording back' })).toBeVisible();
+    await expect(mic.getByRole('button', { name: 'Test the microphone' })).toHaveText(/Test again/);
+  });
+
   test('Escape discards a recording', async ({ page }) => {
     await fakeWhisper(page);
     await boot(page);

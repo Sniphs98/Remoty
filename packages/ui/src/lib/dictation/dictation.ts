@@ -202,6 +202,11 @@ export class Recording {
     return Math.min(1, this.loudness * 4);
   }
 
+  /** The microphone's name as the system calls it ("MacBook Pro Microphone"). */
+  deviceLabel(): string {
+    return this.stream.getAudioTracks()[0]?.label ?? '';
+  }
+
   /** The samples recorded so far (a copy). */
   samples(): Float32Array {
     return concat(this.pcm, this.pcmLength);

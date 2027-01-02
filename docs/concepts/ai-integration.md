@@ -142,6 +142,10 @@ sie. Der erkannte Text landet an der Cursorposition — gesendet wird nichts von
   …) an jede Erkennung — als `keywords` an OpenAI, als Kontext an TinyASR, als Whisper-Prompt (`<|startofprev|>`,
   `dictation/whisperCore.ts`; Transformers.js kennt `prompt_ids` nicht, daher von Hand, bis 30 s Aufnahme) — und an die
   Nachbearbeitung durch die Chat-AI. Whisper-Ergebnisse, die nur den Prompt wiederholen, gelten als Stille.
+- **Mikrofontest** (*Settings → AI → Microphone*, `components/MicCheck.svelte`): nimmt bis zu 6 s auf wie beim
+  Diktieren (mit oder ohne Call-Filter), zeigt den Pegel, spielt die Aufnahme zum Anhören ab und bewertet sie
+  (`dictation/micCheck.ts`): nichts zu hören, übersteuert, sehr leise, viel Rauschen (Abstand Stimme zu Hintergrund
+  unter 15 dB), laut oder gut — jeweils mit einem Tipp.
 - **Messen:** `npm run eval:dictation -- <Ordner>` rechnet die Wortfehlerrate eigener Aufnahmen für jedes Modell aus,
   mit demselben Code wie die App (s. [`docs/dictation-eval.md`](../dictation-eval.md)).
 - **Live beim Sprechen:** der Text erscheint schon während der Aufnahme an der Cursorposition (das Feld ist solange
