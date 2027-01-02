@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -103,6 +103,27 @@ export interface ProcessResult {
   stderr: string;
 }
 
+/** How long a program gets to exit after it was asked to, before it is killed. */
+const KILL_GRACE_MS = 2000;
+
+/**
+ * Stops a program for good. A busy one can miss SIGTERM (Claude Code 2.1.74 going round
+ * in circles never handles it), so it gets SIGKILL after a grace period. On Windows the
+ * program behind a `.cmd` wrapper is a child of cmd.exe, so the whole tree goes.
+ */
+export function stopProcess(child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (platform === 'win32' && child.pid !== undefined) {
+    const taskkill = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    taskkill.once('error', () => child.kill());
+    return;
+  }
+  child.kill();
+  setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }, KILL_GRACE_MS).unref();
+}
+
 /** Runs `path` with `args`, `stdin` written and closed, and collects its output. */
 export function runProcess(
   path: string,
@@ -136,7 +157,7 @@ export function runProcess(
       options.onStderr?.(d);
     });
     const onAbort = (): void => {
-      child.kill();
+      stopProcess(child, platform);
     };
     options.signal?.addEventListener('abort', onAbort, { once: true });
     child.once('error', (err) => {

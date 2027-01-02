@@ -102,6 +102,18 @@ describe('answerStreamer', () => {
     expect(s.shown()).toBe('Check the disk.');
   });
 
+  it('notices Claude Code going round in circles on the second message of its own', () => {
+    const stuck: string[] = [];
+    const s = answerStreamer(() => {}, (m) => stuck.push(m));
+    const own = JSON.stringify({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Not logged in · Please run /login' }] } });
+    s.onLine(own);
+    expect(s.stuck()).toBeUndefined();
+    s.onLine(own);
+    s.onLine(own);
+    expect(stuck).toEqual(['Not logged in · Please run /login']);
+    expect(s.stuck()).toBe('Not logged in · Please run /login');
+  });
+
   it('decodes umlauts the model escaped twice, waiting for an escape cut in half', () => {
     const deltas: string[] = [];
     const s = answerStreamer((d) => deltas.push(d));
@@ -179,6 +191,16 @@ describe('claudeCliBackend', () => {
   it('says how to sign in when Claude Code is signed out', async () => {
     setReplies(replies, { '*': [{ stdout: JSON.stringify({ type: 'result', is_error: true, result: 'Not logged in · Please run /login' }), exit: 1 }] });
     await expect(backend().turn(request())).rejects.toThrow(/not signed in — run `claude auth login`/);
+  });
+
+  it('stops Claude Code when it keeps retrying a failed request, and says what failed', async () => {
+    // Claude Code 2.1.74: a failed request, then "call the StructuredOutput tool", forever.
+    const own = (text: string): string =>
+      JSON.stringify({ type: 'assistant', message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text }] } });
+    const nudge = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Stop hook feedback:\nYou MUST call the StructuredOutput tool' }] } });
+    const loop = Array.from({ length: 5 }, () => [own('API Error: model not found'), nudge]).flat();
+    setReplies(replies, { '*': [{ stdout: loop.join('\n') + '\n' }] });
+    await expect(backend().turn(request())).rejects.toThrow(/Claude Code failed: API Error: model not found \(Claude Code kept retrying/);
   });
 
   it('says so when Claude Code is not installed', async () => {
