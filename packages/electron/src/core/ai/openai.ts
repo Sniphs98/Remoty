@@ -169,6 +169,7 @@ export async function openaiTurn(client: OpenAI, req: TurnRequest, native: 'open
     { signal: req.signal }
   );
   stream.on('response.output_text.delta', (event) => req.onText(event.delta));
+  stream.on('event', () => req.onActivity?.());
   const response = await stream.finalResponse();
   const output = response.status === 'incomplete' ? response.output : recoverLeakedCalls(response.output);
 

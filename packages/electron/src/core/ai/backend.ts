@@ -12,6 +12,11 @@ export interface TurnRequest {
   commands: Command[];
   signal: AbortSignal;
   onText: (delta: string) => void;
+  /** Signs of life that are not answer text: stream events (thinking, a command being
+   *  written), a CLI's output lines. The engine gives up on a provider that sends
+   *  nothing at all for a while; `note` is a line the provider wrote about itself
+   *  (a CLI's error output), shown if it does. */
+  onActivity?: (note?: string) => void;
   /** CLI providers: the configured path to the program, if any. */
   cliPath?: string;
   /** CLI providers: the CLI's own conversation for this problem, which already holds

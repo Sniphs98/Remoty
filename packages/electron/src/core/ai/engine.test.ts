@@ -7,7 +7,7 @@ import { type AiSettings, DEFAULT_AI_SETTINGS } from '../config/ai';
 import type { SecretCipher } from '../config/secretCipher';
 import { anthropicMessages } from './anthropic';
 import type { AiBackend, TurnRequest, TurnResult } from './backend';
-import { AiEngine, type EngineEvent, titleFrom } from './engine';
+import { AiEngine, type EngineEvent, idleMessage, titleFrom } from './engine';
 import { openaiInput } from './openai';
 import { cliPrompt } from './history';
 import { AiStore } from './store';
@@ -62,8 +62,9 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
-function engineWith(backend: AiBackend, apiKey: () => Promise<string> = async () => 'key'): AiEngine {
+function engineWith(backend: AiBackend, apiKey: () => Promise<string> = async () => 'key', idleTimeoutMs?: number): AiEngine {
   return new AiEngine({
+    ...(idleTimeoutMs ? { idleTimeoutMs } : {}),
     store,
     settings: async () => settings,
     apiKey,
@@ -194,6 +195,60 @@ describe('AiEngine', () => {
     await settle();
     expect(events).toContainEqual({ type: 'error', problemId: p.id, message: 'no scripted answer left' });
     expect(engine.isRunning(p.id)).toBe(false);
+  });
+
+  it('gives up on a provider that sends nothing, with what it last said', async () => {
+    const backend: AiBackend = {
+      id: 'anthropic',
+      // Never answers, and does not even listen for the stop.
+      turn: (req) => {
+        req.onActivity?.('connecting…');
+        return new Promise(() => {});
+      },
+      async check() {}
+    };
+    const engine = engineWith(backend, undefined, 40);
+    const p = engine.createProblem('web-1', { kind: 'ssh', hostLabel: 'web-1' });
+    engine.send(p.id, { text: 'hallo' });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(events).toContainEqual({ type: 'error', problemId: p.id, message: idleMessage('anthropic', 40, 'connecting…') });
+    expect(events.at(-1)).toEqual({ type: 'turnEnd', problemId: p.id });
+    expect(engine.isRunning(p.id)).toBe(false);
+  });
+
+  it('waits as long as the provider keeps sending something', async () => {
+    const backend: AiBackend = {
+      id: 'anthropic',
+      turn: async (req) => {
+        // Thinking, then the answer: 200 ms in all, never 60 ms without a sign of life.
+        for (let i = 0; i < 10; i++) {
+          await new Promise((r) => setTimeout(r, 20));
+          req.onActivity?.();
+        }
+        req.onText('Hi!');
+        return textAnswer('Hi!')();
+      },
+      async check() {}
+    };
+    const engine = engineWith(backend, undefined, 60);
+    const p = engine.createProblem('web-1', { kind: 'ssh', hostLabel: 'web-1' });
+    engine.send(p.id, { text: 'hallo' });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(store.entries(p.id).at(-1)).toMatchObject({ kind: 'assistant', text: 'Hi!' });
+  });
+
+  it('ends the turn on Stop even when the provider does not let go', async () => {
+    const backend: AiBackend = { id: 'anthropic', turn: () => new Promise(() => {}), async check() {} };
+    const engine = engineWith(backend);
+    const p = engine.createProblem('web-1', { kind: 'ssh', hostLabel: 'web-1' });
+    engine.send(p.id, { text: 'hallo' });
+    await settle();
+    expect(engine.isRunning(p.id)).toBe(true);
+    engine.cancel(p.id);
+    await settle();
+    expect(engine.isRunning(p.id)).toBe(false);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
   });
 
   it('renders another provider\'s turns as text', async () => {

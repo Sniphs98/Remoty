@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { AiBackend, TurnRequest, TurnResult } from './backend.js';
-import { answerCalls, answerText, childEnv, CliNotFoundError, type CliStatus, findExecutable, lastLine, runProcess } from './cliProcess.js';
+import { activity, answerCalls, answerText, childEnv, CliNotFoundError, type CliStatus, findExecutable, lastLine, runProcess } from './cliProcess.js';
 import { cliPrompt } from './history.js';
 import { CLI_ANSWER_SCHEMA, cliSystemPrompt } from './prompt.js';
 
@@ -128,7 +128,9 @@ export function codexCliBackend(workDir: () => string): AiBackend {
       stdin: prompt,
       cwd: dir,
       signal: req.signal,
-      env: childEnv(path)
+      env: childEnv(path),
+      onStdout: activity(req),
+      onStderr: (chunk) => req.onActivity?.(lastLine(chunk))
     });
     return { code: out.code, events: parseCodexEvents(out.stdout), stderr: out.stderr };
   }

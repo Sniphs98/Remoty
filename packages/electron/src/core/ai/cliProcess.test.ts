@@ -111,4 +111,14 @@ describe('runProcess', () => {
     setTimeout(() => controller.abort(), 100);
     await expect(done).rejects.toThrow('stopped');
   });
+
+  it('kills a program that does not stop when asked', async () => {
+    // Like Claude Code 2.1.74 in a loop: SIGTERM never gets handled.
+    const bin = join(dir, 'stubborn.cjs');
+    writeFileSync(bin, "process.on('SIGTERM', () => {}); setInterval(() => process.stdout.write('.'), 10);");
+    const controller = new AbortController();
+    const done = runProcess(process.execPath, [bin], { signal: controller.signal });
+    setTimeout(() => controller.abort(), 200);
+    await expect(done).rejects.toThrow('stopped');
+  }, 10_000);
 });

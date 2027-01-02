@@ -209,7 +209,7 @@ export function modelFor(settings: AiSettings, provider: AiProviderId = settings
   return settings[provider].model || DEFAULT_MODELS[provider];
 }
 
-const PROVIDER_NAMES: Record<AiProviderId, string> = {
+export const PROVIDER_NAMES: Record<AiProviderId, string> = {
   anthropic: 'Anthropic',
   openai: 'OpenAI',
   'claude-cli': 'Claude Code',

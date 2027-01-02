@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import type { AiBackend, TurnRequest, TurnResult } from './backend.js';
 import {
+  activity,
   answerCalls,
   answerText,
   childEnv,
@@ -109,17 +110,48 @@ export function parseClaudeResult(stdout: string): ClaudeResult | undefined {
 /** A `\uXXXX` (or surrogate pair) cut off at the end of what has arrived so far. */
 const UNFINISHED_ESCAPE = /\\(?:u[0-9a-fA-F]{0,3})?$|\\u[dD][89abAB][0-9a-fA-F]{2}(?:\\(?:u[0-9a-fA-F]{0,3})?)?$/;
 
+export interface AnswerStreamer {
+  onLine: (line: string) => void;
+  /** The answer text shown so far. */
+  shown: () => string;
+  /** What Claude Code said while going round in circles, once it does. */
+  stuck: () => string | undefined;
+  onStuck: (message: string) => void;
+}
+
 /**
  * Follows the stream's partial answer and reports its `text` as it grows. Claude Code
  * hands the structured answer over as a tool call whose input arrives in pieces.
+ *
+ * It also notices Claude Code going round in circles: older versions (2.1.74, for one)
+ * answer a failed request (not signed in, a model that is gone) with a message of their
+ * own, then tell themselves to "call the StructuredOutput tool" and fail again, forever.
+ * A second such message calls `onStuck` with what it said.
  */
-export function answerStreamer(onText: (delta: string) => void): { onLine: (line: string) => void; shown: () => string } {
+export function answerStreamer(
+  onText: (delta: string) => void,
+  onStuck: (message: string) => void = () => {}
+): AnswerStreamer {
   let json = '';
   let shown = '';
-  return {
+  let own = 0;
+  let stuck: string | undefined;
+  const streamer: AnswerStreamer = {
+    onStuck,
     shown: () => shown,
+    stuck: () => stuck,
     onLine(line) {
       const event = jsonObject(line);
+      if (event?.type === 'assistant') {
+        const message = event.message as { model?: string; content?: { type?: string; text?: string }[] } | undefined;
+        if (message?.model !== '<synthetic>') return;
+        own++;
+        if (own >= 2 && stuck === undefined) {
+          stuck = (message.content ?? []).map((c) => (c.type === 'text' ? (c.text ?? '') : '')).join(' ').trim() || 'it keeps failing without saying why';
+          streamer.onStuck(stuck);
+        }
+        return;
+      }
       if (event?.type !== 'stream_event') return;
       const e = event.event as { type?: string; content_block?: { type?: string }; delta?: { type?: string; partial_json?: string } } | undefined;
       if (e?.type === 'content_block_start' && e.content_block?.type === 'tool_use') json = '';
@@ -137,6 +169,12 @@ export function answerStreamer(onText: (delta: string) => void): { onLine: (line
       }
     }
   };
+  return streamer;
+}
+
+/** Claude Code failed and kept retrying on its own (see `answerStreamer`). */
+function stuckError(message: string): string {
+  return `${friendlyError(message)} (Claude Code kept retrying, so Remoty stopped it. If this repeats, update Claude Code with \`claude update\`.)`;
 }
 
 function friendlyError(message: string): string {
@@ -154,23 +192,38 @@ export function claudeCliBackend(workDir: () => string): AiBackend {
     req: TurnRequest,
     path: string,
     resume: boolean,
-    streamer: ReturnType<typeof answerStreamer>
+    streamer: AnswerStreamer
   ): Promise<{ code: number | null; result?: ClaudeResult; stderr: string; sessionId: string }> {
     const dir = workDir();
     await mkdir(dir, { recursive: true });
     const systemFile = join(dir, `system-${randomUUID()}.md`);
     await writeFile(systemFile, cliSystemPrompt(req.system), { encoding: 'utf-8', mode: 0o600 });
     const sessionId = resume && req.session ? req.session.id : randomUUID();
+    // Stopped by the user, or by us when Claude Code goes round in circles.
+    const controller = new AbortController();
+    const stop = (): void => controller.abort();
+    req.signal.addEventListener('abort', stop, { once: true });
+    if (req.signal.aborted) stop();
+    streamer.onStuck = stop;
     try {
       const out = await runProcess(path, claudeArgs({ model: req.model, systemFile, sessionId, resume }), {
         stdin: cliPrompt(req.entries, req.commands, resume ? req.session?.lastSeq : 0),
         cwd: dir,
-        signal: req.signal,
+        signal: controller.signal,
         env: childEnv(path),
-        onStdout: lineSplitter(streamer.onLine)
+        onStdout: activity(req, lineSplitter(streamer.onLine)),
+        onStderr: (chunk) => req.onActivity?.(lastLine(chunk))
       });
+      // It may have ended on its own before it was stopped.
+      if (streamer.stuck() !== undefined) throw new Error('stuck');
       return { code: out.code, result: parseClaudeResult(out.stdout), stderr: out.stderr, sessionId };
+    } catch (err) {
+      // Killed for going round in circles: say why, not "stopped".
+      const stuck = streamer.stuck();
+      if (stuck !== undefined && !req.signal.aborted) throw new Error(stuckError(stuck));
+      throw err;
     } finally {
+      req.signal.removeEventListener('abort', stop);
       await rm(systemFile, { force: true });
     }
   }
