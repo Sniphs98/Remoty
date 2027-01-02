@@ -13,6 +13,7 @@
   import OnePasswordCliHint from './OnePasswordCliHint.svelte';
   import Switch from './Switch.svelte';
   import Select from './Select.svelte';
+  import MicCheck from './MicCheck.svelte';
   import { AUTO_APPROVE_OPTIONS, AUTO_APPROVE_HINT } from '$lib/screens/aiApproval';
   import { aiChatgptCancelLogin, aiChatgptLogin, aiChatgptLogout, aiCliStatus, aiSaveSettings, aiSettings, aiTest } from '$lib/ipc/commands';
   import { openExternal } from '$lib/ipc/openExternal';
@@ -552,6 +553,14 @@
           speakers play while you dictate.
         </p>
       </div>
+    </div>
+
+    <div class="space-y-1" data-testid="ai-dictation-mic">
+      <p class="text-sm">Microphone</p>
+      <p class="text-xs text-muted">
+        Record a few seconds, listen to how you sound and see whether speech recognition hears you well.
+      </p>
+      <MicCheck voiceFilters={dictationVoiceFilters} />
     </div>
 
     <div class="flex items-start gap-3" data-testid="ai-dictation-polish">
