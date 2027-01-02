@@ -43,5 +43,11 @@ describe('polishDictation', () => {
 
   it('puts no context block in when there is none', () => {
     expect(polishPrompt('a', '  ')).not.toContain('<context>');
+    expect(polishPrompt('a', '')).not.toContain('<terms>');
+  });
+
+  it('lists the user\'s terms so the clean-up spells them right', () => {
+    const prompt = polishPrompt('home assisten', '', ['Home Assistant', 'pve<01>']);
+    expect(prompt).toContain('<terms>Home Assistant, pve 01</terms>');
   });
 });

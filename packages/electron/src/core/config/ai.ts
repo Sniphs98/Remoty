@@ -42,8 +42,10 @@ export interface AiProviderSettings {
 
 /** Speech-to-text in the AI panel's message box: which Whisper model runs on this
  *  computer (bigger understands better but loads slower), and the spoken language —
- *  empty means the system's language (Transformers.js can't detect it). */
-export const DICTATION_MODELS = ['tiny', 'base', 'small', 'turbo'] as const;
+ *  empty means the system's language (Transformers.js can't detect it). `auto` picks
+ *  large-v3-turbo where a graphics card runs it, else small; `turbo-de` is
+ *  large-v3-turbo fine-tuned on German. */
+export const DICTATION_MODELS = ['auto', 'tiny', 'base', 'small', 'turbo', 'turbo-de'] as const;
 export type DictationModel = (typeof DICTATION_MODELS)[number];
 
 /** Where speech becomes text: Whisper on this computer, TinyASR on this computer (live
@@ -59,9 +61,18 @@ export interface DictationSettings {
   language: string;
   /** After recognition, the chat's AI fixes misheard terms and punctuation (`polish.ts`). */
   polish: boolean;
+  /** The user's own words (names, hosts, services), one per line or comma-separated: a
+   *  hint for every recognizer and for the clean-up, so they come out spelled right. */
+  vocabulary: string;
+  /** The microphone's call filters (noise suppression, echo cancellation, automatic
+   *  gain). Off by default: they are made for calls and can clip syllables. */
+  voiceFilters: boolean;
 }
 
-export const DEFAULT_DICTATION: DictationSettings = { engine: 'local', model: 'small', language: '', polish: true };
+/** At most this many characters of vocabulary. */
+export const MAX_VOCABULARY = 2000;
+
+export const DEFAULT_DICTATION: DictationSettings = { engine: 'local', model: 'auto', language: '', polish: true, vocabulary: '', voiceFilters: false };
 
 export function isDictationModel(value: unknown): value is DictationModel {
   return DICTATION_MODELS.includes(value as DictationModel);
@@ -74,7 +85,9 @@ export function dictationFrom(raw: unknown, fallback: DictationSettings = DEFAUL
     engine: DICTATION_ENGINES.includes(r.engine as DictationEngine) ? (r.engine as DictationEngine) : fallback.engine,
     model: isDictationModel(r.model) ? r.model : fallback.model,
     language: typeof r.language === 'string' && /^[a-z]{2,3}$|^$/.test(r.language.trim()) ? r.language.trim() : fallback.language,
-    polish: typeof r.polish === 'boolean' ? r.polish : fallback.polish
+    polish: typeof r.polish === 'boolean' ? r.polish : fallback.polish,
+    vocabulary: typeof r.vocabulary === 'string' ? r.vocabulary.slice(0, MAX_VOCABULARY) : fallback.vocabulary,
+    voiceFilters: typeof r.voiceFilters === 'boolean' ? r.voiceFilters : fallback.voiceFilters
   };
 }
 

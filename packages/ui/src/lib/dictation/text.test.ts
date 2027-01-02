@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatElapsed, insertDictation, isNoise, resolveLanguage } from './text';
+import { TECH_TERMS, dictationTerms, echoesPrompt, formatElapsed, insertDictation, isNoise, resolveLanguage, whisperPrompt } from './text';
 
 describe('insertDictation', () => {
   it('fills an empty box', () => {
@@ -53,5 +53,29 @@ describe('resolveLanguage', () => {
     expect(resolveLanguage('', 'pt_BR')).toBe('pt');
     expect(resolveLanguage('', 'xx-YY')).toBe('en');
     expect(resolveLanguage('', undefined)).toBe('en');
+  });
+});
+
+describe('dictationTerms', () => {
+  it('puts the user\'s words first, then the built-in ones, without duplicates', () => {
+    const terms = dictationTerms('pve01\nHome Assistant, Zigbee2MQTT;  \n proxmox ', ['Proxmox', 'nginx']);
+    expect(terms).toEqual(['pve01', 'Home Assistant', 'Zigbee2MQTT', 'proxmox', 'nginx']);
+    expect(dictationTerms('')).toEqual(TECH_TERMS);
+  });
+});
+
+describe('whisperPrompt', () => {
+  it('lists the terms and stops before the limit', () => {
+    expect(whisperPrompt(['Proxmox', 'Home Assistant'])).toBe('Proxmox, Home Assistant.');
+    expect(whisperPrompt(['aaaa', 'bbbb', 'cccc'], 10)).toBe('aaaa, bbbb.');
+    expect(whisperPrompt([])).toBe('');
+  });
+});
+
+describe('echoesPrompt', () => {
+  it('spots a result that only repeats the prompt', () => {
+    expect(echoesPrompt('Proxmox, Home Assistant.', 'SSH, Proxmox, Home Assistant, nginx.')).toBe(true);
+    expect(echoesPrompt('Proxmox', 'Proxmox, nginx.')).toBe(false);
+    expect(echoesPrompt('Kannst du auf Proxmox nachsehen?', 'Proxmox, nginx.')).toBe(false);
   });
 });

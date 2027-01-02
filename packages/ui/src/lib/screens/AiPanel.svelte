@@ -6,7 +6,7 @@
   // and an older one can be picked up again from the list at any time.
   import { onMount, tick } from 'svelte';
   import { Icon } from '$lib/theme';
-  import { events, type AiAutoApproveDto, type AiProviderDto, type AiSettingsDto, type AiDictationModelDto, type AiDictationEngineDto, type AiCommandDto, type AiEntryDto, type AiProblemDto, type AiShellContextDto } from '$lib/bindings';
+  import { events, type AiAutoApproveDto, type AiProviderDto, type AiSettingsDto, type AiDictationDto, type AiCommandDto, type AiEntryDto, type AiProblemDto, type AiShellContextDto } from '$lib/bindings';
   import {
     aiCancel,
     aiContinue,
@@ -33,9 +33,9 @@
   import Select from '$lib/components/Select.svelte';
   import { AUTO_APPROVE_CHIP_OPTIONS, AUTO_APPROVE_HINT, nextToRunAlone } from './aiApproval';
   import { providerOptions } from './aiProviders';
-  import { onModelProgress, preloadModel, Recording, transcribe } from '$lib/dictation/dictation';
+  import { onModelProgress, preloadModel, Recording, resolveModel, transcribe } from '$lib/dictation/dictation';
   import { onTinyAsrProgress, TinyAsrSession } from '$lib/dictation/tinyasr';
-  import { formatElapsed, insertDictation, isNoise, resolveLanguage } from '$lib/dictation/text';
+  import { dictationTerms, formatElapsed, insertDictation, isNoise, resolveLanguage, whisperPrompt } from '$lib/dictation/text';
 
   let {
     hostKey,
@@ -109,8 +109,8 @@
   // The message box as it was when dictation started, and where the words go.
   let anchor: { text: string; start: number; end: number } | null = null;
 
-  const dictationSettings = (): { engine: AiDictationEngineDto; model: AiDictationModelDto; language: string; polish: boolean } =>
-    settings?.dictation ?? { engine: 'local', model: 'small', language: '', polish: true };
+  const dictationSettings = (): AiDictationDto =>
+    settings?.dictation ?? { engine: 'local', model: 'auto', language: '', polish: true, vocabulary: '', voiceFilters: false };
 
   /** What the chat is about, for the recognizer and the clean-up: the host, the problem,
    *  and the latest messages (the user's own words and the AI's answers, not terminal
@@ -136,9 +136,10 @@
   async function startDictation(): Promise<void> {
     if (dictation !== 'idle') return;
     error = '';
-    const { model, engine, language } = dictationSettings();
+    const { model: setting, engine, language, vocabulary, voiceFilters } = dictationSettings();
+    const terms = dictationTerms(vocabulary);
     try {
-      recording = await Recording.start();
+      recording = await Recording.start({ voiceFilters });
     } catch (e) {
       error = message(e);
       return;
@@ -153,6 +154,7 @@
       const session = new TinyAsrSession(
         lang,
         dictationContext(),
+        dictationTerms(vocabulary, []),
         (spoken) => {
           if (recording === rec) showSpoken([spoken.committed, spoken.partial].filter(Boolean).join(' '));
         },
@@ -161,6 +163,8 @@
       tinySession = session;
       rec.onPcm = (pcm) => session.push(pcm);
     } else if (engine === 'local') {
+      const model = await resolveModel(setting);
+      const prompt = whisperPrompt([...terms, hostLabel]);
       preloadModel(model).catch(() => {
         // Reported by the transcription that follows.
       });
@@ -173,7 +177,7 @@
         if (previewing || samples.length - previewedAt < 32_000) return;
         previewing = true;
         previewedAt = samples.length;
-        transcribe(samples, model, lang)
+        transcribe(samples, model, lang, prompt)
           .then((text) => {
             if (recording === rec) showSpoken(text);
           })
@@ -205,7 +209,8 @@
     tinySession = null;
     endMeter();
     dictation = 'transcribing';
-    const { model, language, engine, polish } = dictationSettings();
+    const { model: setting, language, engine, polish, vocabulary } = dictationSettings();
+    const terms = dictationTerms(vocabulary);
     const seconds = (performance.now() - recordStart) / 1000;
     try {
       const { blob, samples } = await rec.stop();
@@ -220,9 +225,10 @@
         text = await session.finish();
       } else if (engine === 'openai') {
         // OpenAI detects the language well; a chosen one still helps.
-        text = blob.size ? await aiTranscribe(new Uint8Array(await blob.arrayBuffer()), blob.type, language, dictationContext()) : '';
+        text = blob.size ? await aiTranscribe(new Uint8Array(await blob.arrayBuffer()), blob.type, language, dictationContext(), terms) : '';
       } else {
-        text = samples.length >= 8000 ? await transcribe(samples, model, resolveLanguage(language, navigator.language)) : '';
+        const model = await resolveModel(setting);
+        text = samples.length >= 8000 ? await transcribe(samples, model, resolveLanguage(language, navigator.language), whisperPrompt([...terms, hostLabel])) : '';
       }
       let caret = showSpoken(text);
       if (polish && !isNoise(text)) {
@@ -234,7 +240,7 @@
           resolve(null);
         }));
         try {
-          const polished = await Promise.race([aiPolishDictation(text, dictationContext()), keep]);
+          const polished = await Promise.race([aiPolishDictation(text, dictationContext(), terms), keep]);
           if (!kept && polished) caret = showSpoken(polished);
         } catch (e) {
           if (!kept) error = `Clean-up skipped: ${message(e)}`;

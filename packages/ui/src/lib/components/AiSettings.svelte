@@ -17,7 +17,8 @@
   import { aiChatgptCancelLogin, aiChatgptLogin, aiChatgptLogout, aiCliStatus, aiSaveSettings, aiSettings, aiTest } from '$lib/ipc/commands';
   import { openExternal } from '$lib/ipc/openExternal';
   import { DICTATION_LANGUAGES, DICTATION_MODEL_OPTIONS, resolveLanguage } from '$lib/dictation/text';
-  import { isModelCached, onModelProgress, preloadModel } from '$lib/dictation/dictation';
+  import { isModelCached, onModelProgress, preloadModel, resolveModel } from '$lib/dictation/dictation';
+  import type { WhisperModel } from '$lib/dictation/protocol';
   import { isTinyAsrCached, onTinyAsrProgress, preloadTinyAsr } from '$lib/dictation/tinyasr';
   import type { AiAutoApproveDto, AiChatgptAccountDto, AiDictationEngineDto, AiDictationModelDto, AiCliProviderDto, AiCliStatusDto, AiProviderDto } from '$lib/bindings';
 
@@ -62,7 +63,13 @@
   let provider = $state<AiProviderDto>('anthropic');
   let replyToResult = $state(true);
   let autoApprove = $state<AiAutoApproveDto>('off');
-  let dictationModel = $state<AiDictationModelDto>('small');
+  let dictationModel = $state<AiDictationModelDto>('auto');
+  // What `auto` means on this computer, for the download check and the hint.
+  let autoModel = $state<WhisperModel | null>(null);
+  void resolveModel('auto').then((m) => (autoModel = m));
+  const concreteModel = $derived<WhisperModel>(dictationModel === 'auto' ? (autoModel ?? 'small') : dictationModel);
+  let dictationVocabulary = $state('');
+  let dictationVoiceFilters = $state(false);
   // The Select needs a non-empty value; '' (the system's language) travels as 'auto'.
   let dictationLanguage = $state('auto');
   let dictationEngine = $state<AiDictationEngineDto>('local');
@@ -75,13 +82,13 @@
   const tinyLang = $derived(resolveLanguage(dictationLanguage === 'auto' ? '' : dictationLanguage, navigator.language));
   // What has to be downloaded for the chosen recognition: a Whisper model, or TinyASR's
   // model for the language.
-  const modelKey = $derived(dictationEngine === 'tinyasr' ? `tinyasr:${tinyLang}` : `whisper:${dictationModel}`);
+  const modelKey = $derived(dictationEngine === 'tinyasr' ? `tinyasr:${tinyLang}` : `whisper:${concreteModel}`);
   // Whether it is on this computer yet; "Download now" fetches it ahead of the first dictation.
   let modelState = $state<{ kind: 'checking' | 'missing' | 'ready' } | { kind: 'downloading'; progress: number } | { kind: 'error'; text: string }>({ kind: 'checking' });
   $effect(() => {
     const key = modelKey;
     modelState = { kind: 'checking' };
-    const check = key.startsWith('tinyasr:') ? isTinyAsrCached() : isModelCached(dictationModel);
+    const check = key.startsWith('tinyasr:') ? isTinyAsrCached() : isModelCached(concreteModel);
     void check.then((cached) => {
       if (modelKey === key && modelState.kind === 'checking') modelState = { kind: cached ? 'ready' : 'missing' };
     });
@@ -99,7 +106,7 @@
           if (p && modelKey === key) modelState = { kind: 'downloading', progress: p.progress };
         });
     try {
-      await (tiny ? preloadTinyAsr(tinyLang) : preloadModel(dictationModel));
+      await (tiny ? preloadTinyAsr(tinyLang) : preloadModel(concreteModel));
       if (modelKey === key) modelState = { kind: 'ready' };
     } catch (e) {
       if (modelKey === key) modelState = { kind: 'error', text: message(e) };
@@ -155,6 +162,8 @@
         dictationEngine = s.dictation.engine ?? 'local';
         dictationPolish = s.dictation.polish ?? true;
         dictationLanguage = s.dictation.language || 'auto';
+        dictationVocabulary = s.dictation.vocabulary ?? '';
+        dictationVoiceFilters = s.dictation.voiceFilters ?? false;
       }
       for (const id of ALL) {
         const p = s[id];
@@ -194,7 +203,14 @@
         provider,
         replyToResult,
         autoApprove,
-        dictation: { engine: dictationEngine, polish: dictationPolish, model: dictationModel, language: dictationLanguage === 'auto' ? '' : dictationLanguage },
+        dictation: {
+          engine: dictationEngine,
+          polish: dictationPolish,
+          model: dictationModel,
+          language: dictationLanguage === 'auto' ? '' : dictationLanguage,
+          vocabulary: dictationVocabulary,
+          voiceFilters: dictationVoiceFilters
+        },
         ...Object.fromEntries(ALL.map((id) => [id, input(id)])) });
       for (const id of ALL) {
         const f = forms[id];
@@ -465,7 +481,7 @@
       {#if dictationEngine === 'openai'}
         <div class="space-y-1 text-xs text-muted" data-testid="ai-dictation-openai">
           <p>
-            Each recording goes to OpenAI ({'gpt-4o-transcribe'}) with your OpenAI API key and is billed by OpenAI per
+            Each recording goes to OpenAI ({'gpt-transcribe'}) with your OpenAI API key and is billed by OpenAI per
             minute of audio. Works whichever AI answers in the chat.
           </p>
           {#if !openaiKeySet}
@@ -484,6 +500,9 @@
           {:else}
             Whisper runs right on this computer and previews the text while you speak — your voice never leaves it. The
             model is downloaded from Hugging Face the first time, then works offline.
+            {#if dictationModel === 'auto' && autoModel}
+              On this computer, Automatic means <span class="text-fg">{autoModel === 'turbo' ? 'Best (large-v3-turbo)' : 'Accurate (small)'}</span>.
+            {/if}
           {/if}
         </p>
         <div class="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="ai-dictation-model">
@@ -502,6 +521,37 @@
           {/if}
         </div>
       {/if}
+    </div>
+
+    <div class="space-y-1 text-xs font-medium text-muted" data-testid="ai-dictation-vocabulary">
+      <label for="ai-dictation-vocabulary" class="block">Your words</label>
+      <textarea
+        id="ai-dictation-vocabulary"
+        aria-describedby="ai-dictation-vocabulary-hint"
+        bind:value={dictationVocabulary}
+        rows="3"
+        maxlength="2000"
+        class="{field} text-xs leading-relaxed"
+        spellcheck="false"
+        placeholder={'Home Assistant\nZigbee2MQTT\npve01, nas, pihole'}
+      ></textarea>
+      <p id="ai-dictation-vocabulary-hint" class="font-normal text-faint">
+        Names of your hosts, containers and services, one per line or separated by commas. Every recognizer and the
+        clean-up get them as a hint, so they come out spelled like this. Common terms (Proxmox, nginx, systemctl …) are
+        already included.
+      </p>
+    </div>
+
+    <div class="flex items-start gap-3" data-testid="ai-dictation-voice-filters">
+      <span class="mt-0.5"><Switch bind:checked={dictationVoiceFilters} label="Microphone call filters" /></span>
+      <div class="min-w-0">
+        <p class="text-sm">Microphone call filters</p>
+        <p class="text-xs text-muted">
+          Noise suppression, echo cancellation and automatic volume, as in video calls. Off by default: they can clip
+          syllables, and speech recognition does better with the plain microphone. Turn them on in a loud room or when
+          speakers play while you dictate.
+        </p>
+      </div>
     </div>
 
     <div class="flex items-start gap-3" data-testid="ai-dictation-polish">

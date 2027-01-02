@@ -8,8 +8,8 @@ import { env, pipeline, type AutomaticSpeechRecognitionPipeline, type ProgressIn
 // ONNX Runtime's WebAssembly files ship with the app instead of coming from a CDN.
 import ortWasm from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
 import ortMjs from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
-import type { AiDictationModelDto } from '$lib/bindings';
-import { MODEL_REPO, type WorkerRequest, type WorkerResponse } from './protocol';
+import { MODEL_REPO, type WhisperModel, type WorkerRequest, type WorkerResponse } from './protocol';
+import { runWhisper } from './whisperCore';
 
 env.allowLocalModels = false;
 if (env.backends.onnx.wasm) {
@@ -22,15 +22,15 @@ type Dtypes = { encoder_model: 'fp32' | 'fp16' | 'q8' | 'q4'; decoder_model_merg
 /** The weights to load. The encoder loses too much when quantized and the decoder does
  *  not — except for large-v3-turbo, whose full encoder is 2.5 GB: half precision on a
  *  GPU that has it, 8-bit on the CPU. */
-function dtypes(model: AiDictationModelDto, device: 'webgpu' | 'wasm', f16: boolean): Dtypes | null {
-  if (model !== 'turbo') return { encoder_model: 'fp32', decoder_model_merged: device === 'webgpu' ? 'q4' : 'q8' };
+function dtypes(model: WhisperModel, device: 'webgpu' | 'wasm', f16: boolean): Dtypes | null {
+  if (model !== 'turbo' && model !== 'turbo-de') return { encoder_model: 'fp32', decoder_model_merged: device === 'webgpu' ? 'q4' : 'q8' };
   if (device === 'webgpu') return f16 ? { encoder_model: 'fp16', decoder_model_merged: 'q4' } : null;
   return { encoder_model: 'q8', decoder_model_merged: 'q8' };
 }
 
 const post = (message: WorkerResponse): void => (self as unknown as Worker).postMessage(message);
 
-let current: { model: AiDictationModelDto; pipe: Promise<AutomaticSpeechRecognitionPipeline> } | null = null;
+let current: { model: WhisperModel; pipe: Promise<AutomaticSpeechRecognitionPipeline> } | null = null;
 
 /** Whether there is a WebGPU adapter, and whether it does half precision. */
 async function webGpu(): Promise<{ f16: boolean } | null> {
@@ -44,7 +44,7 @@ async function webGpu(): Promise<{ f16: boolean } | null> {
   }
 }
 
-async function create(model: AiDictationModelDto): Promise<AutomaticSpeechRecognitionPipeline> {
+async function create(model: WhisperModel): Promise<AutomaticSpeechRecognitionPipeline> {
   const progress_callback = (p: ProgressInfo): void => {
     if (p.status === 'progress_total') post({ type: 'loading', model, progress: p.progress, loaded: p.loaded, total: p.total });
   };
@@ -72,7 +72,7 @@ async function create(model: AiDictationModelDto): Promise<AutomaticSpeechRecogn
   return pipe;
 }
 
-function load(model: AiDictationModelDto): Promise<AutomaticSpeechRecognitionPipeline> {
+function load(model: WhisperModel): Promise<AutomaticSpeechRecognitionPipeline> {
   if (current?.model === model) return current.pipe;
   const previous = current;
   const pipe = create(model);
@@ -100,14 +100,7 @@ async function handle(req: WorkerRequest): Promise<void> {
       return;
     }
     const pipe = await load(req.model);
-    const out = await pipe(req.audio, {
-      task: 'transcribe',
-      language: req.language,
-      // Longer recordings are cut into overlapping 30-second windows.
-      chunk_length_s: 30,
-      stride_length_s: 5
-    });
-    const text = (Array.isArray(out) ? out.map((o) => o.text).join(' ') : out.text).trim();
+    const text = await runWhisper(pipe, req.audio, req.language, req.prompt);
     post({ type: 'result', id: req.id, text });
   } catch (err) {
     const text = err instanceof Error ? err.message : String(err);
