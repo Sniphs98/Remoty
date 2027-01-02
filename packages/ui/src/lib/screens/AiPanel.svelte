@@ -19,6 +19,7 @@
     aiSend,
     aiSetAutoApprove,
     aiSetProvider,
+    aiPolishDictation,
     aiSettings,
     aiTranscribe
   } from '$lib/ipc/commands';
@@ -97,7 +98,7 @@
   // Dictation: the microphone button records and the words appear at the caret while the
   // user speaks (TinyASR streams them; Whisper previews every couple of seconds; OpenAI
   // only at the end). The final pass replaces the preview. Nothing is sent by itself.
-  let dictation = $state<'idle' | 'recording' | 'transcribing'>('idle');
+  let dictation = $state<'idle' | 'recording' | 'transcribing' | 'polishing'>('idle');
   let recording: Recording | null = null;
   let tinySession: TinyAsrSession | null = null;
   let recordStart = 0;
@@ -108,8 +109,21 @@
   // The message box as it was when dictation started, and where the words go.
   let anchor: { text: string; start: number; end: number } | null = null;
 
-  const dictationSettings = (): { engine: AiDictationEngineDto; model: AiDictationModelDto; language: string } =>
-    settings?.dictation ?? { engine: 'local', model: 'small', language: '' };
+  const dictationSettings = (): { engine: AiDictationEngineDto; model: AiDictationModelDto; language: string; polish: boolean } =>
+    settings?.dictation ?? { engine: 'local', model: 'small', language: '', polish: true };
+
+  /** What the chat is about, for the recognizer and the clean-up: the host, the problem,
+   *  and the latest messages (the user's own words and the AI's answers, not terminal
+   *  output). */
+  function dictationContext(): string {
+    const parts = [`Host: ${hostLabel}`];
+    if (problem?.title) parts.push(`Problem: ${problem.title}`);
+    const recent = entries.filter((e) => e.kind === 'user' || e.kind === 'assistant').slice(-6);
+    for (const e of recent) parts.push(`${e.kind === 'user' ? 'User' : 'AI'}: ${e.text.replace(/\s+/g, ' ').slice(0, 600)}`);
+    return parts.join('\n').slice(-3000);
+  }
+  // Set while the clean-up runs; ✕ keeps the text as recognized.
+  let polishAbort: (() => void) | null = null;
 
   /** Shows `spoken` at the anchor (the preview while recording, the result at the end). */
   function showSpoken(spoken: string): number {
@@ -138,6 +152,7 @@
     if (engine === 'tinyasr') {
       const session = new TinyAsrSession(
         lang,
+        dictationContext(),
         (spoken) => {
           if (recording === rec) showSpoken([spoken.committed, spoken.partial].filter(Boolean).join(' '));
         },
@@ -190,7 +205,7 @@
     tinySession = null;
     endMeter();
     dictation = 'transcribing';
-    const { model, language, engine } = dictationSettings();
+    const { model, language, engine, polish } = dictationSettings();
     const seconds = (performance.now() - recordStart) / 1000;
     try {
       const { blob, samples } = await rec.stop();
@@ -205,11 +220,28 @@
         text = await session.finish();
       } else if (engine === 'openai') {
         // OpenAI detects the language well; a chosen one still helps.
-        text = blob.size ? await aiTranscribe(new Uint8Array(await blob.arrayBuffer()), blob.type, language) : '';
+        text = blob.size ? await aiTranscribe(new Uint8Array(await blob.arrayBuffer()), blob.type, language, dictationContext()) : '';
       } else {
         text = samples.length >= 8000 ? await transcribe(samples, model, resolveLanguage(language, navigator.language)) : '';
       }
-      const caret = showSpoken(text);
+      let caret = showSpoken(text);
+      if (polish && !isNoise(text)) {
+        // The chat's AI fixes misheard terms; the raw text stays in the box meanwhile.
+        dictation = 'polishing';
+        let kept = false;
+        const keep = new Promise<null>((resolve) => (polishAbort = () => {
+          kept = true;
+          resolve(null);
+        }));
+        try {
+          const polished = await Promise.race([aiPolishDictation(text, dictationContext()), keep]);
+          if (!kept && polished) caret = showSpoken(polished);
+        } catch (e) {
+          if (!kept) error = `Clean-up skipped: ${message(e)}`;
+        } finally {
+          polishAbort = null;
+        }
+      }
       await tick();
       input?.focus();
       input?.setSelectionRange(caret, caret);
@@ -728,7 +760,13 @@
               onclick={() => void finishDictation()}><Icon name="check" size={13} /></button
             >
           {:else}
-            {#if dictation === 'transcribing'}
+            {#if dictation === 'polishing'}
+              <span class="flex min-w-0 flex-1 items-center gap-2 px-1.5 text-xs text-muted" role="status" data-testid="ai-dictation-polishing">
+                <span class="text-accent"><Icon name="sparkle" size={12} /></span>
+                <span class="truncate">Cleaning up with the AI…</span>
+              </span>
+              <button type="button" class={iconBtn} title="Keep the text as recognized" aria-label="Keep the text as recognized" onclick={() => polishAbort?.()}><Icon name="close" size={13} /></button>
+            {:else if dictation === 'transcribing'}
               <span class="flex min-w-0 flex-1 items-center gap-2 px-1.5 text-xs text-muted" role="status" data-testid="ai-dictation-busy">
                 <span class="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent"></span>
                 <span class="truncate">{modelLoad !== null && settings?.dictation?.engine !== 'openai' ? `Downloading the speech model (first time only)… ${Math.round(modelLoad)}%` : 'Transcribing…'}</span>

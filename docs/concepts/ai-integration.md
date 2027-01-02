@@ -129,6 +129,7 @@ sie. Der erkannte Text landet an der Cursorposition — gesendet wird nichts von
   engine = "local"  # oder "tinyasr", "openai"
   model = "small"
   language = "de"   # leer = Systemsprache
+  polish = true     # Chat-AI räumt den Text auf
   ```
 - **Live beim Sprechen:** der Text erscheint schon während der Aufnahme an der Cursorposition (das Feld ist solange
   schreibgeschützt); ✓ ersetzt ihn durch das Endergebnis, Esc/✕ stellt das Feld wieder her. Die Aufnahme läuft über

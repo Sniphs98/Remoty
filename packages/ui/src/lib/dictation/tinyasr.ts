@@ -92,10 +92,11 @@ export async function isTinyAsrCached(): Promise<boolean> {
 /** A live recognition: push audio as it comes, get the text so far through `onLive`,
  *  and the final text from `finish`. */
 export class TinyAsrSession {
-  constructor(lang: string, onLive: (live: Live) => void, onError: (message: string) => void) {
+  /** `context`: what the chat is about; its rarer words get a boost too. */
+  constructor(lang: string, context: string, onLive: (live: Live) => void, onError: (message: string) => void) {
     liveListener = onLive;
     errorListener = onError;
-    send({ type: 'start', lang, context: TINYASR_CONTEXT });
+    send({ type: 'start', lang, context: `${TINYASR_CONTEXT} ${context.slice(-1500)}`.trim() });
   }
 
   push(pcm: Float32Array): void {

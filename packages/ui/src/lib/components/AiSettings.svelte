@@ -66,6 +66,7 @@
   // The Select needs a non-empty value; '' (the system's language) travels as 'auto'.
   let dictationLanguage = $state('auto');
   let dictationEngine = $state<AiDictationEngineDto>('local');
+  let dictationPolish = $state(true);
   const ENGINE_OPTIONS: { value: AiDictationEngineDto; label: string; description: string }[] = [
     { value: 'local', label: 'On this computer (Whisper)', description: 'Private and free; your voice never leaves the computer.' },
     { value: 'tinyasr', label: 'On this computer, live (TinyASR)', description: 'Words appear while you speak. About 32 MB per language, fast on any CPU.' },
@@ -152,6 +153,7 @@
       if (s.dictation) {
         dictationModel = s.dictation.model;
         dictationEngine = s.dictation.engine ?? 'local';
+        dictationPolish = s.dictation.polish ?? true;
         dictationLanguage = s.dictation.language || 'auto';
       }
       for (const id of ALL) {
@@ -192,7 +194,7 @@
         provider,
         replyToResult,
         autoApprove,
-        dictation: { engine: dictationEngine, model: dictationModel, language: dictationLanguage === 'auto' ? '' : dictationLanguage },
+        dictation: { engine: dictationEngine, polish: dictationPolish, model: dictationModel, language: dictationLanguage === 'auto' ? '' : dictationLanguage },
         ...Object.fromEntries(ALL.map((id) => [id, input(id)])) });
       for (const id of ALL) {
         const f = forms[id];
@@ -500,6 +502,18 @@
           {/if}
         </div>
       {/if}
+    </div>
+
+    <div class="flex items-start gap-3" data-testid="ai-dictation-polish">
+      <span class="mt-0.5"><Switch bind:checked={dictationPolish} label="Clean up dictation with the AI" /></span>
+      <div class="min-w-0">
+        <p class="text-sm">Clean up dictation with the AI</p>
+        <p class="text-xs text-muted">
+          After you stop, the chat's AI fixes misheard terms ("NGX" → nginx), punctuation and filler words, knowing what
+          the chat is about — like ChatGPT does. The recognized text goes to the same provider as your chat messages;
+          ✕ keeps it as recognized.
+        </p>
+      </div>
     </div>
 
     <div class="flex flex-wrap items-center gap-2 pt-1">

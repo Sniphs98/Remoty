@@ -57,9 +57,11 @@ export interface DictationSettings {
   model: DictationModel;
    /** ISO 639-1 code, e.g. `de`; empty means the system's language. */
   language: string;
+  /** After recognition, the chat's AI fixes misheard terms and punctuation (`polish.ts`). */
+  polish: boolean;
 }
 
-export const DEFAULT_DICTATION: DictationSettings = { engine: 'local', model: 'small', language: '' };
+export const DEFAULT_DICTATION: DictationSettings = { engine: 'local', model: 'small', language: '', polish: true };
 
 export function isDictationModel(value: unknown): value is DictationModel {
   return DICTATION_MODELS.includes(value as DictationModel);
@@ -71,7 +73,8 @@ export function dictationFrom(raw: unknown, fallback: DictationSettings = DEFAUL
   return {
     engine: DICTATION_ENGINES.includes(r.engine as DictationEngine) ? (r.engine as DictationEngine) : fallback.engine,
     model: isDictationModel(r.model) ? r.model : fallback.model,
-    language: typeof r.language === 'string' && /^[a-z]{2,3}$|^$/.test(r.language.trim()) ? r.language.trim() : fallback.language
+    language: typeof r.language === 'string' && /^[a-z]{2,3}$|^$/.test(r.language.trim()) ? r.language.trim() : fallback.language,
+    polish: typeof r.polish === 'boolean' ? r.polish : fallback.polish
   };
 }
 
@@ -184,7 +187,7 @@ export async function saveAiSettings(settings: AiSettings): Promise<void> {
     replyToResult: settings.replyToResult,
     maxOutputLines: settings.maxOutputLines,
     autoApprove: settings.autoApprove,
-    dictation: { engine: settings.dictation.engine, model: settings.dictation.model, language: settings.dictation.language },
+    dictation: { ...settings.dictation },
     anthropic: providerTo(settings.anthropic),
     openai: providerTo(settings.openai),
     'claude-cli': providerTo(settings['claude-cli']),

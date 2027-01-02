@@ -8,6 +8,7 @@ import { ChatgptCredentials, loginWithBrowser } from '../core/ai/chatgptAuth.js'
 import { claudeCliBackend, claudeCliStatus } from '../core/ai/claudeCli.js';
 import type { CliStatus } from '../core/ai/cliProcess.js';
 import { codexCliBackend, codexCliStatus } from '../core/ai/codexCli.js';
+import { polishDictation } from '../core/ai/polish.js';
 import { transcribeWithOpenAi } from '../core/ai/transcribe.js';
 import { AiEngine, entryView, errorMessage, problemView, type EngineEvent, type EntryView, type ProblemView } from '../core/ai/engine.js';
 import { openaiBackend } from '../core/ai/openai.js';
@@ -237,16 +238,46 @@ export function registerAiIpc(ipcMain: IpcMain, state: GuiState): void {
   // key stays in this process.
   ipcMain.handle(
     'ai_transcribe',
-    handle(async (audio: Uint8Array, mimeType: string, language: string) => {
+    handle(async (audio: Uint8Array, mimeType: string, language: string, context?: string) => {
       if (!(audio instanceof Uint8Array)) throw new Error('no recording');
       const settings = await loadAiSettings();
       const key = await resolveAiKey(settings, 'openai').catch(() => {
         throw new Error('dictation with OpenAI needs an OpenAI API key — add one in Settings → AI');
       });
       try {
-        return await transcribeWithOpenAi(key, audio, String(mimeType ?? ''), typeof language === 'string' ? language : '');
+        return await transcribeWithOpenAi(key, audio, String(mimeType ?? ''), typeof language === 'string' ? language : '', typeof context === 'string' ? context : '');
       } catch (err) {
         throw new Error(errorMessage(err));
+      }
+    })
+  );
+
+  // Dictation clean-up: the chat's own AI fixes what speech recognition misheard, with
+  // what the chat is about as context. The text goes to the same provider as the chat.
+  let polishing: AbortController | undefined;
+  ipcMain.handle(
+    'ai_polish_dictation',
+    handle(async (text: string, context: string) => {
+      if (typeof text !== 'string' || !text.trim()) return '';
+      polishing?.abort();
+      const controller = new AbortController();
+      polishing = controller;
+      const timer = setTimeout(() => controller.abort(), 30_000);
+      try {
+        const settings = await loadAiSettings();
+        const id = settings.provider;
+        const apiKey = usesApiKey(id) ? await resolveAiKey(settings, id) : '';
+        return await polishDictation(
+          BACKENDS[id],
+          { apiKey, model: modelFor(settings, id), signal: controller.signal, ...(settings[id].path ? { cliPath: settings[id].path } : {}) },
+          text,
+          typeof context === 'string' ? context : ''
+        );
+      } catch (err) {
+        throw new Error(errorMessage(err));
+      } finally {
+        clearTimeout(timer);
+        if (polishing === controller) polishing = undefined;
       }
     })
   );

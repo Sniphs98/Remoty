@@ -269,8 +269,13 @@ export const commands = {
   },
   /** Dictation through OpenAI's speech-to-text: the recording, its type, and the
    *  spoken language ('' lets OpenAI detect it); resolves to the text. */
-  async aiTranscribe(audio: Uint8Array, mimeType: string, language: string): Promise<Result<string, CommandError>> {
-    return call('ai_transcribe', audio, mimeType, language);
+  async aiTranscribe(audio: Uint8Array, mimeType: string, language: string, context = ''): Promise<Result<string, CommandError>> {
+    return call('ai_transcribe', audio, mimeType, language, context);
+  },
+  /** Dictation clean-up: the chat's AI corrects the recognized text, with `context`
+   *  (what the chat is about); resolves to the corrected text. */
+  async aiPolishDictation(text: string, context: string): Promise<Result<string, CommandError>> {
+    return call('ai_polish_dictation', text, context);
   },
   /** The AI panel's switch: which proposed commands run without a click. */
   async aiSetAutoApprove(mode: AiAutoApproveDto): Promise<Result<null, CommandError>> {
@@ -1046,7 +1051,7 @@ export type AiSettingsDto = {
  *  spoken language ('' means the system's language). */
 export type AiDictationModelDto = 'tiny' | 'base' | 'small' | 'turbo';
 export type AiDictationEngineDto = 'local' | 'tinyasr' | 'openai';
-export type AiDictationDto = { engine: AiDictationEngineDto; model: AiDictationModelDto; language: string };
+export type AiDictationDto = { engine: AiDictationEngineDto; model: AiDictationModelDto; language: string; polish: boolean };
 export type AiProviderSettingsInputDto = { key?: string; clearKey?: boolean; keyRef?: string; model?: string; path?: string };
 export type AiSettingsInputDto = {
   provider: AiProviderDto;

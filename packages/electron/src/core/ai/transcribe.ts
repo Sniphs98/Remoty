@@ -30,6 +30,8 @@ export async function transcribeWithOpenAi(
   audio: Uint8Array,
   mimeType: string,
   language: string,
+  /** What the chat is about: names in it help the model spell them. */
+  context = '',
   /** Tests: stands in for the network. */
   fetchImpl?: typeof fetch
 ): Promise<string> {
@@ -40,7 +42,7 @@ export async function transcribeWithOpenAi(
     file,
     model: OPENAI_TRANSCRIBE_MODEL,
     ...(language ? { language } : {}),
-    prompt: DICTATION_PROMPT,
+    prompt: context.trim() ? `${DICTATION_PROMPT} Conversation so far: ${context.trim().slice(-800)}` : DICTATION_PROMPT,
     response_format: 'json'
   });
   return out.text.trim();
