@@ -85,8 +85,15 @@ function load(model: AiDictationModelDto): Promise<AutomaticSpeechRecognitionPip
   return pipe;
 }
 
-self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
+// One request at a time: a live preview and the final pass must not share the model at once.
+let queue: Promise<void> = Promise.resolve();
+
+self.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const req = event.data;
+  queue = queue.then(() => handle(req));
+};
+
+async function handle(req: WorkerRequest): Promise<void> {
   try {
     if (req.type === 'load') {
       await load(req.model);
@@ -109,4 +116,4 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       : text;
     post({ type: 'error', id: req.type === 'transcribe' ? req.id : undefined, message });
   }
-};
+}

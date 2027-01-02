@@ -8,11 +8,12 @@ describe('dictationFrom', () => {
   });
 
   it('keeps a known model and a language code', () => {
-    expect(dictationFrom({ engine: 'openai', model: 'small', language: 'de' })).toEqual({ engine: 'openai', model: 'small', language: 'de' });
-    expect(dictationFrom({ model: 'tiny', language: '' })).toEqual({ engine: 'local', model: 'tiny', language: '' });
+    expect(dictationFrom({ engine: 'openai', model: 'small', language: 'de', polish: true })).toEqual({ engine: 'openai', model: 'small', language: 'de', polish: true });
+    expect(dictationFrom({ model: 'tiny', language: '' })).toEqual({ engine: 'local', model: 'tiny', language: '', polish: true });
+    expect(dictationFrom({ engine: 'tinyasr', model: 'turbo' })).toEqual({ engine: 'tinyasr', model: 'turbo', language: '', polish: true });
   });
 
   it('fills what an update leaves out from the current settings', () => {
-    expect(dictationFrom({ language: 'en' }, { engine: 'openai', model: 'small', language: 'de' })).toEqual({ engine: 'openai', model: 'small', language: 'en' });
+    expect(dictationFrom({ language: 'en', polish: false }, { engine: 'openai', model: 'small', language: 'de', polish: true })).toEqual({ engine: 'openai', model: 'small', language: 'en', polish: false });
   });
 });

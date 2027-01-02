@@ -27,15 +27,6 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-/** Averages the channels of an `AudioBuffer`-like object into one. */
-export function toMono(channels: Float32Array[]): Float32Array {
-  if (channels.length === 0) return new Float32Array();
-  if (channels.length === 1) return new Float32Array(channels[0]);
-  const out = new Float32Array(channels[0].length);
-  for (const ch of channels) for (let i = 0; i < out.length; i++) out[i] += ch[i] / channels.length;
-  return out;
-}
-
 /** The languages Whisper knows, by ISO 639-1 code. */
 const WHISPER_LANGUAGES = new Set(
   ('en de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba jw su yue').split(' ')

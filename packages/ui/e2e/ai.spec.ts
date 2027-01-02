@@ -14,9 +14,9 @@ test.use({ permissions: ['microphone'] });
 
 type Win = Window & { __aiReports: unknown[]; __aiSends: unknown[]; __aiModes: unknown[] };
 
-async function boot(page: Page, opts: { risk?: string; answer?: string; approval?: string; autoApprove?: string; dictationEngine?: string } = {}): Promise<void> {
+async function boot(page: Page, opts: { risk?: string; answer?: string; approval?: string; autoApprove?: string; dictationEngine?: string; polish?: boolean } = {}): Promise<void> {
   await page.context().addInitScript(
-    ({ hosts, risk, answer, approval, autoApprove, dictationEngine }) => {
+    ({ hosts, risk, answer, approval, autoApprove, dictationEngine, polish }) => {
       const win = window as unknown as Record<string, unknown>;
       localStorage.setItem('remoty-terminal-gpu', 'false');
       // These tests read xterm's DOM; Ghostty (the default engine) draws into a canvas.
@@ -99,7 +99,7 @@ async function boot(page: Page, opts: { risk?: string; answer?: string; approval
                 replyToResult: true,
                 maxOutputLines: 200,
                 autoApprove,
-                dictation: { engine: dictationEngine, model: 'small', language: '' },
+                dictation: { engine: dictationEngine, model: 'small', language: '', polish },
                 anthropic: { hasKey: true, defaultModel: 'claude-opus-5-5' },
                 openai: { hasKey: false, defaultModel: 'gpt-5.5' },
                 'claude-cli': { hasKey: false, defaultModel: '', model: 'opus' },
@@ -110,6 +110,11 @@ async function boot(page: Page, opts: { risk?: string; answer?: string; approval
               const [audio, mimeType, language] = args as [Uint8Array, string, string];
               win.__transcribed = { bytes: audio.byteLength, mimeType, language };
               return Promise.resolve('Prüf mal den Proxmox-Server.');
+            }
+            case 'ai_polish_dictation': {
+              const [text, context] = args as [string, string];
+              win.__polished = { text, context };
+              return new Promise((resolve) => setTimeout(() => resolve(String(text).replace('NGX', 'nginx')), 300));
             }
             case 'ai_set_provider':
               setTimeout(() => ai({ type: 'settings', provider: args[0] }), 0);
@@ -175,7 +180,8 @@ async function boot(page: Page, opts: { risk?: string; answer?: string; approval
       answer: opts.answer ?? 'Let us look at the service first.',
       approval: opts.approval ?? '',
       autoApprove: opts.autoApprove ?? 'off',
-      dictationEngine: opts.dictationEngine ?? 'local'
+      dictationEngine: opts.dictationEngine ?? 'local',
+      polish: opts.polish ?? false
     }
   );
   await page.goto('/');
@@ -440,7 +446,7 @@ test('Settings → AI: the key is saved and tested, never shown again', async ({
       provider: 'anthropic',
       replyToResult: true,
       autoApprove: 'off',
-      dictation: { engine: 'local', model: 'base', language: 'de' },
+      dictation: { engine: 'local', polish: true, model: 'base', language: 'de' },
       anthropic: { key: 'sk-ant-secret', keyRef: '', model: '' },
       openai: { keyRef: '', model: '' },
       'claude-cli': { model: '', path: '' },
@@ -615,8 +621,27 @@ test.describe('dictation', () => {
         }
         terminate(): void {}
       }
+      // TinyASR: words while the audio comes, the final text at the end.
+      const tiny: unknown[] = [];
+      win.__tinyasr = tiny;
+      class FakeTinyAsr extends EventTarget {
+        onmessage: ((e: MessageEvent) => void) | null = null;
+        onerror: ((e: ErrorEvent) => void) | null = null;
+        audio = 0;
+        postMessage(msg: { type: string; id?: number; lang?: string; pcm?: Float32Array }): void {
+          if (msg.type !== 'audio') tiny.push({ type: msg.type, lang: msg.lang });
+          const reply = (data: unknown): void => void setTimeout(() => this.onmessage?.(new MessageEvent('message', { data })), 5);
+          if (msg.type === 'audio') {
+            this.audio += msg.pcm?.length ?? 0;
+            reply({ type: 'live', committed: 'Prüf mal', partial: this.audio > 8000 ? 'den Server' : '' });
+          } else if (msg.type === 'finish') reply({ type: 'final', id: msg.id, text: `Prüf mal den Proxmox-Server. (${Math.round(this.audio / 1600)})` });
+        }
+        terminate(): void {}
+      }
       window.Worker = function (url: string | URL, options?: WorkerOptions) {
-        return String(url).includes('whisper.worker') ? new FakeWhisper() : new RealWorker(url, options);
+        if (String(url).includes('whisper.worker')) return new FakeWhisper();
+        if (String(url).includes('tinyasr.worker')) return new FakeTinyAsr();
+        return new RealWorker(url, options);
       } as unknown as typeof Worker;
     });
   }
@@ -645,6 +670,69 @@ test.describe('dictation', () => {
     expect(requests[1].samples).toBeGreaterThan(12_000);
     // Nothing is sent by itself.
     expect(await page.evaluate(() => (window as unknown as Win).__aiSends)).toEqual([]);
+  });
+
+  test('with TinyASR, the words appear while speaking and the final text replaces them', async ({ page }) => {
+    await fakeWhisper(page);
+    await boot(page, { dictationEngine: 'tinyasr' });
+    await page.getByRole('button', { name: 'Open the AI helper' }).click();
+    const panel = page.getByTestId('ai-panel');
+    const box = panel.getByPlaceholder(/Describe the problem…|Listening…/);
+    await box.fill('Hallo.');
+    await panel.getByTestId('ai-dictate').click();
+    // Live, before stopping.
+    await expect(box).toHaveValue('Hallo. Prüf mal den Server', { timeout: 5000 });
+    await panel.getByRole('button', { name: 'Stop dictating and insert the text' }).click();
+    await expect(box).toHaveValue(/^Hallo\. Prüf mal den Proxmox-Server\. \(\d+\)$/);
+    const tiny = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__tinyasr)) as { type: string; lang?: string }[];
+    expect(tiny).toEqual([{ type: 'start', lang: 'en' }, { type: 'finish' }]);
+    expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)).toEqual([]);
+  });
+
+  test('the chat AI cleans up the dictation, knowing what the chat is about', async ({ page }) => {
+    await fakeWhisper(page);
+    await page.context().addInitScript(() => {
+      // This Whisper mishears nginx.
+      const W = window.Worker;
+      window.Worker = function (url: string | URL, options?: WorkerOptions) {
+        const w = new (W as unknown as new (u: string | URL, o?: WorkerOptions) => Worker)(url, options);
+        if (!String(url).includes('whisper.worker')) return w;
+        const post = w.postMessage.bind(w);
+        w.postMessage = (msg: { type: string; id?: number }) => {
+          if (msg.type !== 'transcribe') return post(msg);
+          setTimeout(() => w.onmessage?.(new MessageEvent('message', { data: { type: 'result', id: msg.id, text: 'Prüf die Logdatei von NGX.' } })), 10);
+        };
+        return w;
+      } as unknown as typeof Worker;
+    });
+    await boot(page, { polish: true });
+    await page.getByRole('button', { name: 'Open the AI helper' }).click();
+    const panel = page.getByTestId('ai-panel');
+    const box = panel.locator('textarea');
+    await panel.getByTestId('ai-dictate').click();
+    await page.waitForTimeout(1000);
+    await panel.getByRole('button', { name: 'Stop dictating and insert the text' }).click();
+    // The recognized text first, then the cleaned-up one.
+    await expect(panel.getByTestId('ai-dictation-polishing')).toBeVisible();
+    await expect(box).toHaveValue('Prüf die Logdatei von NGX.');
+    await expect(box).toHaveValue('Prüf die Logdatei von nginx.');
+    await expect(panel.getByTestId('ai-dictate')).toBeVisible();
+    const polished = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__polished)) as { text: string; context: string };
+    expect(polished.text).toBe('Prüf die Logdatei von NGX.');
+    expect(polished.context).toContain('Host: web-1');
+  });
+
+  test('discarding a live recording puts the message box back as it was', async ({ page }) => {
+    await fakeWhisper(page);
+    await boot(page, { dictationEngine: 'tinyasr' });
+    await page.getByRole('button', { name: 'Open the AI helper' }).click();
+    const panel = page.getByTestId('ai-panel');
+    const box = panel.getByPlaceholder(/Describe the problem…|Listening…/);
+    await box.fill('Hallo.');
+    await panel.getByTestId('ai-dictate').click();
+    await expect(box).toHaveValue(/Prüf mal/);
+    await page.keyboard.press('Escape');
+    await expect(box).toHaveValue('Hallo.');
   });
 
   test('with OpenAI chosen, the recording goes to the main process instead of Whisper', async ({ page }) => {

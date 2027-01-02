@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatElapsed, insertDictation, isNoise, resolveLanguage, toMono } from './text';
+import { formatElapsed, insertDictation, isNoise, resolveLanguage } from './text';
 
 describe('insertDictation', () => {
   it('fills an empty box', () => {
@@ -43,16 +43,6 @@ describe('formatElapsed', () => {
   it('shows minutes and seconds', () => {
     expect(formatElapsed(0)).toBe('0:00');
     expect(formatElapsed(65_400)).toBe('1:05');
-  });
-});
-
-describe('toMono', () => {
-  it('averages channels into a copy', () => {
-    const a = new Float32Array([1, 0]);
-    expect(Array.from(toMono([a, new Float32Array([0, 1])]))).toEqual([0.5, 0.5]);
-    const one = toMono([a]);
-    expect(one).not.toBe(a);
-    expect(Array.from(one)).toEqual([1, 0]);
   });
 });
 
