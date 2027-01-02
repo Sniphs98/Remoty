@@ -18,7 +18,7 @@
   import { openExternal } from '$lib/ipc/openExternal';
   import { DICTATION_LANGUAGES, DICTATION_MODEL_OPTIONS } from '$lib/dictation/text';
   import { isModelCached, onModelProgress, preloadModel } from '$lib/dictation/dictation';
-  import type { AiAutoApproveDto, AiChatgptAccountDto, AiDictationModelDto, AiCliProviderDto, AiCliStatusDto, AiProviderDto } from '$lib/bindings';
+  import type { AiAutoApproveDto, AiChatgptAccountDto, AiDictationEngineDto, AiDictationModelDto, AiCliProviderDto, AiCliStatusDto, AiProviderDto } from '$lib/bindings';
 
   type Form = { hasKey: boolean; from1P: boolean; keyRef: string; key: string; model: string; defaultModel: string; path: string };
   const empty = (defaultModel: string): Form => ({ hasKey: false, from1P: false, keyRef: '', key: '', model: '', defaultModel, path: '' });
@@ -90,6 +90,11 @@
   }
   // The Select needs a non-empty value; '' (the system's language) travels as 'auto'.
   let dictationLanguage = $state('auto');
+  let dictationEngine = $state<AiDictationEngineDto>('local');
+  const ENGINE_OPTIONS: { value: AiDictationEngineDto; label: string; description: string }[] = [
+    { value: 'local', label: 'On this computer (Whisper)', description: 'Private and free; your voice never leaves the computer.' },
+    { value: 'openai', label: 'OpenAI (cloud)', description: 'Understands best, like ChatGPT. Needs an OpenAI API key; billed per minute.' }
+  ];
   const languageOptions = DICTATION_LANGUAGES.map((l) => ({ ...l, value: l.value || 'auto' }));
   let forms = $state<Record<AiProviderDto, Form>>({
     anthropic: empty('claude-opus-5-5'),
@@ -98,6 +103,7 @@
     'codex-cli': empty(''),
     chatgpt: empty('gpt-5.5')
   });
+  const openaiKeySet = $derived(forms.openai.hasKey || (forms.openai.from1P && forms.openai.keyRef.trim() !== '') || forms.openai.key.trim() !== '');
   let chatgptAccount = $state<AiChatgptAccountDto | undefined>(undefined);
   let signingIn = $state(false);
   let saving = $state(false);
@@ -134,6 +140,7 @@
       autoApprove = s.autoApprove ?? 'off';
       if (s.dictation) {
         dictationModel = s.dictation.model;
+        dictationEngine = s.dictation.engine ?? 'local';
         dictationLanguage = s.dictation.language || 'auto';
       }
       for (const id of ALL) {
@@ -174,7 +181,7 @@
         provider,
         replyToResult,
         autoApprove,
-        dictation: { model: dictationModel, language: dictationLanguage === 'auto' ? '' : dictationLanguage },
+        dictation: { engine: dictationEngine, model: dictationModel, language: dictationLanguage === 'auto' ? '' : dictationLanguage },
         ...Object.fromEntries(ALL.map((id) => [id, input(id)])) });
       for (const id of ALL) {
         const f = forms[id];
@@ -423,36 +430,59 @@
       <div>
         <p class="text-sm">Dictation</p>
         <p class="text-xs text-muted">
-          The microphone in the message box (<span class="text-fg">Ctrl+Shift+Space</span>) turns speech into text with
-          Whisper, right on this computer — your voice never leaves it. The model is downloaded from Hugging Face the
-          first time, then works offline.
+          The microphone in the message box (<span class="text-fg">Ctrl+Shift+Space</span>) turns speech into text.
         </p>
       </div>
       <div class="grid gap-2 sm:grid-cols-2">
         <label class="block space-y-1 text-xs font-medium text-muted">
-          <span>Speech model</span>
-          <Select bind:value={dictationModel} options={DICTATION_MODEL_OPTIONS} class={field} aria-label="Speech model" />
+          <span>Recognition</span>
+          <Select bind:value={dictationEngine} options={ENGINE_OPTIONS} class={field} aria-label="Speech recognition" />
         </label>
+        {#if dictationEngine === 'local'}
+          <label class="block space-y-1 text-xs font-medium text-muted">
+            <span>Speech model</span>
+            <Select bind:value={dictationModel} options={DICTATION_MODEL_OPTIONS} class={field} aria-label="Speech model" />
+          </label>
+        {/if}
         <label class="block space-y-1 text-xs font-medium text-muted">
           <span>Spoken language</span>
           <Select bind:value={dictationLanguage} options={languageOptions} class={field} aria-label="Spoken language" />
         </label>
       </div>
-      <div class="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="ai-dictation-model">
-        {#if modelState.kind === 'ready'}
-          <span class="flex items-center gap-1.5 text-status-ok"><Icon name="check" size={12} />Downloaded — dictation works offline.</span>
-        {:else if modelState.kind === 'downloading'}
-          <span class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent"></span>
-          <span>Downloading… {Math.round(modelState.progress)}%</span>
-        {:else if modelState.kind === 'missing' || modelState.kind === 'error'}
-          <span>{modelState.kind === 'error' ? '' : 'Not downloaded yet — it loads with the first dictation, or now:'}</span>
-          <button type="button" class={pill} onclick={() => void downloadModel()} aria-label="Download the speech model">
-            <Icon name="download" size={14} />
-            Download now
-          </button>
-          {#if modelState.kind === 'error'}<span class="text-status-crit">{modelState.text}</span>{/if}
-        {/if}
-      </div>
+      {#if dictationEngine === 'openai'}
+        <div class="space-y-1 text-xs text-muted" data-testid="ai-dictation-openai">
+          <p>
+            Each recording goes to OpenAI ({'gpt-4o-transcribe'}) with your OpenAI API key and is billed by OpenAI per
+            minute of audio. Works whichever AI answers in the chat.
+          </p>
+          {#if !openaiKeySet}
+            <p class="text-status-warn">
+              No OpenAI API key yet — choose <span class="text-fg">OpenAI</span> · <span class="text-fg">API key</span> above, add
+              one and save. The chat can stay with Claude: switch the provider back afterwards, the key is kept.
+            </p>
+          {/if}
+        </div>
+      {:else}
+        <p class="text-xs text-muted">
+          Whisper runs right on this computer — your voice never leaves it. The model is downloaded from Hugging Face the
+          first time, then works offline.
+        </p>
+        <div class="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="ai-dictation-model">
+          {#if modelState.kind === 'ready'}
+            <span class="flex items-center gap-1.5 text-status-ok"><Icon name="check" size={12} />Downloaded — dictation works offline.</span>
+          {:else if modelState.kind === 'downloading'}
+            <span class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent"></span>
+            <span>Downloading… {Math.round(modelState.progress)}%</span>
+          {:else if modelState.kind === 'missing' || modelState.kind === 'error'}
+            <span>{modelState.kind === 'error' ? '' : 'Not downloaded yet — it loads with the first dictation, or now:'}</span>
+            <button type="button" class={pill} onclick={() => void downloadModel()} aria-label="Download the speech model">
+              <Icon name="download" size={14} />
+              Download now
+            </button>
+            {#if modelState.kind === 'error'}<span class="text-status-crit">{modelState.text}</span>{/if}
+          {/if}
+        </div>
+      {/if}
     </div>
 
     <div class="flex flex-wrap items-center gap-2 pt-1">

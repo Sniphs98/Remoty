@@ -19,7 +19,8 @@
     aiSend,
     aiSetAutoApprove,
     aiSetProvider,
-    aiSettings
+    aiSettings,
+    aiTranscribe
   } from '$lib/ipc/commands';
   import { lastError } from '$lib/stores/notifications';
   import { openSettingsWindow } from '$lib/settingsWindow';
@@ -105,7 +106,7 @@
   async function startDictation(): Promise<void> {
     if (dictation !== 'idle') return;
     error = '';
-    const { model } = settings?.dictation ?? { model: 'small' as const };
+    const { model, engine } = settings?.dictation ?? { model: 'small' as const, engine: 'local' as const };
     try {
       recording = await Recording.start();
     } catch (e) {
@@ -115,9 +116,11 @@
     dictation = 'recording';
     recordStart = performance.now();
     elapsed = 0;
-    preloadModel(model).catch(() => {
-      // Reported by the transcription that follows.
-    });
+    if (engine !== 'openai') {
+      preloadModel(model).catch(() => {
+        // Reported by the transcription that follows.
+      });
+    }
     const tickMeter = (): void => {
       if (!recording) return;
       elapsed = performance.now() - recordStart;
@@ -138,12 +141,21 @@
     recording = null;
     endMeter();
     dictation = 'transcribing';
-    const { model, language } = settings?.dictation ?? { model: 'small' as const, language: '' };
+    const { model, language, engine } = settings?.dictation ?? { model: 'small' as const, language: '', engine: 'local' as const };
+    const seconds = (performance.now() - recordStart) / 1000;
     try {
-      const audio = await rec.stop();
+      const blob = await rec.stop();
       // Under half a second: a misclick, nothing to hear.
-      if (audio.length < 8000) return;
-      const text = await transcribe(audio, model, resolveLanguage(language, navigator.language));
+      if (seconds < 0.5 || !blob.size) return;
+      let text: string;
+      if (engine === 'openai') {
+        // OpenAI detects the language well; a chosen one still helps.
+        text = await aiTranscribe(new Uint8Array(await blob.arrayBuffer()), blob.type, language);
+      } else {
+        const audio = await Recording.samples(blob);
+        if (audio.length < 8000) return;
+        text = await transcribe(audio, model, resolveLanguage(language, navigator.language));
+      }
       if (isNoise(text)) return;
       const el = input;
       const start = el?.selectionStart ?? draft.length;
@@ -655,7 +667,7 @@
             {#if dictation === 'transcribing'}
               <span class="flex min-w-0 flex-1 items-center gap-2 px-1.5 text-xs text-muted" role="status" data-testid="ai-dictation-busy">
                 <span class="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent"></span>
-                <span class="truncate">{modelLoad ? `Downloading the speech model (first time only)… ${Math.round(modelLoad.progress)}%` : 'Transcribing…'}</span>
+                <span class="truncate">{modelLoad && settings?.dictation?.engine !== 'openai' ? `Downloading the speech model (first time only)… ${Math.round(modelLoad.progress)}%` : 'Transcribing…'}</span>
               </span>
             {:else}
               {#if settings}

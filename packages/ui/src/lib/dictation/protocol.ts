@@ -2,6 +2,14 @@
 
 import type { AiDictationModelDto } from '$lib/bindings';
 
+/** The Hugging Face repository of each speech model (ONNX builds of OpenAI's Whisper). */
+export const MODEL_REPO: Record<AiDictationModelDto, string> = {
+  tiny: 'onnx-community/whisper-tiny',
+  base: 'onnx-community/whisper-base',
+  small: 'onnx-community/whisper-small',
+  turbo: 'onnx-community/whisper-large-v3-turbo'
+};
+
 export type WorkerRequest =
   /** Loads the model ahead of time (downloads it the first time). */
   | { type: 'load'; model: AiDictationModelDto }

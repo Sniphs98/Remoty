@@ -67,8 +67,9 @@ export const DICTATION_LANGUAGES: { value: string; label: string }[] = [
   { value: 'ja', label: 'Japanese' }
 ];
 
-export const DICTATION_MODEL_OPTIONS: { value: 'tiny' | 'base' | 'small'; label: string; description: string }[] = [
+export const DICTATION_MODEL_OPTIONS: { value: 'tiny' | 'base' | 'small' | 'turbo'; label: string; description: string }[] = [
   { value: 'tiny', label: 'Fast (Whisper tiny)', description: 'About 40 MB. Quick, but mishears more.' },
   { value: 'base', label: 'Balanced (Whisper base)', description: 'About 80 MB. Fine for English, mishears German more.' },
-  { value: 'small', label: 'Accurate (Whisper small)', description: 'About 250 MB. Best for German and technical words.' }
+  { value: 'small', label: 'Accurate (Whisper small)', description: 'About 250 MB. Good for German and technical words.' },
+  { value: 'turbo', label: 'Best (Whisper large-v3-turbo)', description: 'About 1.6 GB. Understands best; needs a graphics card to be quick.' }
 ];

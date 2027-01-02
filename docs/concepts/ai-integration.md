@@ -120,14 +120,21 @@ sie. Der erkannte Text landet an der Cursorposition — gesendet wird nichts von
 - Das Modell wird beim ersten Diktat einmal von Hugging Face geladen (Fortschritt im Panel) — oder vorab mit *Download now* in den Einstellungen — und danach im
   Browser-Cache gehalten; später geht es offline. Chromiums eigene Web Speech API geht in Electron nicht (sie braucht
   Googles Server-Schlüssel).
-- *Settings → AI → Dictation*: **Modell** `tiny` (~40 MB), `base` (~80 MB) oder `small` (~250 MB, Standard, am besten für
-  Deutsch) und **Sprache** (leer = Systemsprache; Transformers.js erkennt die Sprache nicht selbst und würde sonst alles ins Englische übersetzen). In `ai.toml`:
+- *Settings → AI → Dictation*: **Modell** `tiny` (~40 MB), `base` (~80 MB) oder `small` (~250 MB, Standard, gut für
+  Deutsch) oder `turbo` (Whisper large-v3-turbo, ~1,6 GB auf der GPU: Encoder fp16, Decoder q4; ohne GPU 8-bit, ~1,1 GB und
+  langsam — am genauesten) und **Sprache** (leer = Systemsprache; Transformers.js erkennt die Sprache nicht selbst und würde sonst alles ins Englische übersetzen). In `ai.toml`:
 
   ```toml
   [dictation]
+  engine = "local"  # oder "openai"
   model = "small"
   language = "de"   # leer = Systemsprache
   ```
+- **Alternativ OpenAI** (*Recognition → OpenAI (cloud)*, `engine = "openai"`): die Aufnahme (Opus/WebM) geht über den
+  Main-Prozess an `/v1/audio/transcriptions` (`gpt-4o-transcribe`, `core/ai/transcribe.ts`) mit dem OpenAI-API-Key aus
+  *Settings → AI*; der Key bleibt im Main-Prozess. Ein Vokabel-Hinweis (Proxmox, kubectl, nginx …) geht als `prompt` mit.
+  Versteht deutlich besser als Whisper lokal, kostet aber pro Minute und die Stimme verlässt den Rechner. Funktioniert
+  unabhängig davon, welche AI im Chat antwortet.
 - macOS fragt beim ersten Mal nach dem Mikrofon (`NSMicrophoneUsageDescription` in `electron-builder.yml`).
 
 ## Ziel

@@ -3,7 +3,7 @@
 // the model loads once and stays loaded for the next recording.
 
 import type { AiDictationModelDto } from '$lib/bindings';
-import type { WorkerRequest, WorkerResponse } from './protocol';
+import { MODEL_REPO, type WorkerRequest, type WorkerResponse } from './protocol';
 import { toMono } from './text';
 
 const SAMPLE_RATE = 16_000;
@@ -79,7 +79,7 @@ export async function isModelCached(model: AiDictationModelDto): Promise<boolean
     if (!('caches' in globalThis)) return false;
     const cache = await caches.open('transformers-cache');
     const keys = await cache.keys();
-    return keys.some((r) => r.url.includes(`/onnx-community/whisper-${model}/`) && r.url.endsWith('.onnx'));
+    return keys.some((r) => r.url.includes(`/${MODEL_REPO[model]}/`) && r.url.endsWith('.onnx'));
   } catch {
     return false;
   }
@@ -143,13 +143,17 @@ export class Recording {
     void this.context.close().catch(() => {});
   }
 
-  /** Ends the recording: 16 kHz mono samples, as Whisper wants them. */
-  async stop(): Promise<Float32Array> {
+  /** Ends the recording: the compressed audio as recorded (Opus in WebM, for OpenAI). */
+  async stop(): Promise<Blob> {
     const done = new Promise<void>((resolve) => (this.recorder.onstop = () => resolve()));
     if (this.recorder.state !== 'inactive') this.recorder.stop();
     await done;
     this.release();
-    const blob = new Blob(this.chunks, { type: this.recorder.mimeType });
+    return new Blob(this.chunks, { type: this.recorder.mimeType });
+  }
+
+  /** 16 kHz mono samples, as Whisper wants them. */
+  static async samples(blob: Blob): Promise<Float32Array> {
     if (!blob.size) return new Float32Array();
     const decoder = new AudioContext({ sampleRate: SAMPLE_RATE });
     try {

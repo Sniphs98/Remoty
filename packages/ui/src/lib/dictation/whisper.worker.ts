@@ -9,30 +9,38 @@ import { env, pipeline, type AutomaticSpeechRecognitionPipeline, type ProgressIn
 import ortWasm from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
 import ortMjs from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
 import type { AiDictationModelDto } from '$lib/bindings';
-import type { WorkerRequest, WorkerResponse } from './protocol';
+import { MODEL_REPO, type WorkerRequest, type WorkerResponse } from './protocol';
 
 env.allowLocalModels = false;
 if (env.backends.onnx.wasm) {
   env.backends.onnx.wasm.wasmPaths = { wasm: new URL(ortWasm, self.location.href).href, mjs: new URL(ortMjs, self.location.href).href };
 }
 
-const REPO: Record<AiDictationModelDto, string> = {
-  tiny: 'onnx-community/whisper-tiny',
-  base: 'onnx-community/whisper-base',
-  small: 'onnx-community/whisper-small'
-};
+
+type Dtypes = { encoder_model: 'fp32' | 'fp16' | 'q8' | 'q4'; decoder_model_merged: 'q4' | 'q8' };
+
+/** The weights to load. The encoder loses too much when quantized and the decoder does
+ *  not — except for large-v3-turbo, whose full encoder is 2.5 GB: half precision on a
+ *  GPU that has it, 8-bit on the CPU. */
+function dtypes(model: AiDictationModelDto, device: 'webgpu' | 'wasm', f16: boolean): Dtypes | null {
+  if (model !== 'turbo') return { encoder_model: 'fp32', decoder_model_merged: device === 'webgpu' ? 'q4' : 'q8' };
+  if (device === 'webgpu') return f16 ? { encoder_model: 'fp16', decoder_model_merged: 'q4' } : null;
+  return { encoder_model: 'q8', decoder_model_merged: 'q8' };
+}
 
 const post = (message: WorkerResponse): void => (self as unknown as Worker).postMessage(message);
 
 let current: { model: AiDictationModelDto; pipe: Promise<AutomaticSpeechRecognitionPipeline> } | null = null;
 
-async function hasWebGpu(): Promise<boolean> {
-  const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
-  if (!gpu) return false;
+/** Whether there is a WebGPU adapter, and whether it does half precision. */
+async function webGpu(): Promise<{ f16: boolean } | null> {
+  const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<{ features: Set<string> } | null> } }).gpu;
+  if (!gpu) return null;
   try {
-    return Boolean(await gpu.requestAdapter());
+    const adapter = await gpu.requestAdapter();
+    return adapter ? { f16: adapter.features.has('shader-f16') } : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -40,12 +48,13 @@ async function create(model: AiDictationModelDto): Promise<AutomaticSpeechRecogn
   const progress_callback = (p: ProgressInfo): void => {
     if (p.status === 'progress_total') post({ type: 'loading', model, progress: p.progress, loaded: p.loaded, total: p.total });
   };
-  // The encoder loses too much when quantized; the decoder does not.
-  if (await hasWebGpu()) {
+  const gpu = await webGpu();
+  const onGpu = gpu ? dtypes(model, 'webgpu', gpu.f16) : null;
+  if (onGpu) {
     try {
-      const pipe = (await pipeline('automatic-speech-recognition', REPO[model], {
+      const pipe = (await pipeline('automatic-speech-recognition', MODEL_REPO[model], {
         device: 'webgpu',
-        dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' },
+        dtype: onGpu,
         progress_callback
       })) as AutomaticSpeechRecognitionPipeline;
       post({ type: 'ready', model, device: 'webgpu' });
@@ -54,9 +63,9 @@ async function create(model: AiDictationModelDto): Promise<AutomaticSpeechRecogn
       // A GPU that can't run it: the CPU can.
     }
   }
-  const pipe = (await pipeline('automatic-speech-recognition', REPO[model], {
+  const pipe = (await pipeline('automatic-speech-recognition', MODEL_REPO[model], {
     device: 'wasm',
-    dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' },
+    dtype: dtypes(model, 'wasm', false)!,
     progress_callback
   })) as AutomaticSpeechRecognitionPipeline;
   post({ type: 'ready', model, device: 'wasm' });
