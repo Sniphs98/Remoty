@@ -14,9 +14,9 @@ test.use({ permissions: ['microphone'] });
 
 type Win = Window & { __aiReports: unknown[]; __aiSends: unknown[]; __aiModes: unknown[] };
 
-async function boot(page: Page, opts: { risk?: string; answer?: string; approval?: string; autoApprove?: string; dictationEngine?: string; polish?: boolean } = {}): Promise<void> {
+async function boot(page: Page, opts: { risk?: string; answer?: string; approval?: string; autoApprove?: string; dictationEngine?: string; dictationModel?: string; polish?: boolean } = {}): Promise<void> {
   await page.context().addInitScript(
-    ({ hosts, risk, answer, approval, autoApprove, dictationEngine, polish }) => {
+    ({ hosts, risk, answer, approval, autoApprove, dictationEngine, dictationModel, polish }) => {
       const win = window as unknown as Record<string, unknown>;
       localStorage.setItem('remoty-terminal-gpu', 'false');
       // These tests read xterm's DOM; Ghostty (the default engine) draws into a canvas.
@@ -99,7 +99,7 @@ async function boot(page: Page, opts: { risk?: string; answer?: string; approval
                 replyToResult: true,
                 maxOutputLines: 200,
                 autoApprove,
-                dictation: { engine: dictationEngine, model: 'small', language: '', polish },
+                dictation: { engine: dictationEngine, model: dictationModel, language: '', polish, vocabulary: 'pve01\nZigbee2MQTT', voiceFilters: false },
                 anthropic: { hasKey: true, defaultModel: 'claude-opus-5-5' },
                 openai: { hasKey: false, defaultModel: 'gpt-5.5' },
                 'claude-cli': { hasKey: false, defaultModel: '', model: 'opus' },
@@ -107,13 +107,13 @@ async function boot(page: Page, opts: { risk?: string; answer?: string; approval
                 chatgpt: { hasKey: false, defaultModel: 'gpt-5.5' }
               });
             case 'ai_transcribe': {
-              const [audio, mimeType, language] = args as [Uint8Array, string, string];
-              win.__transcribed = { bytes: audio.byteLength, mimeType, language };
+              const [audio, mimeType, language, , keywords] = args as [Uint8Array, string, string, string, string[]];
+              win.__transcribed = { bytes: audio.byteLength, mimeType, language, keywords };
               return Promise.resolve('Prüf mal den Proxmox-Server.');
             }
             case 'ai_polish_dictation': {
-              const [text, context] = args as [string, string];
-              win.__polished = { text, context };
+              const [text, context, terms] = args as [string, string, string[]];
+              win.__polished = { text, context, terms };
               return new Promise((resolve) => setTimeout(() => resolve(String(text).replace('NGX', 'nginx')), 300));
             }
             case 'ai_set_provider':
@@ -181,6 +181,7 @@ async function boot(page: Page, opts: { risk?: string; answer?: string; approval
       approval: opts.approval ?? '',
       autoApprove: opts.autoApprove ?? 'off',
       dictationEngine: opts.dictationEngine ?? 'local',
+      dictationModel: opts.dictationModel ?? 'small',
       polish: opts.polish ?? false
     }
   );
@@ -437,6 +438,8 @@ test('Settings → AI: the key is saved and tested, never shown again', async ({
   await settings.getByLabel('Claude API key', { exact: true }).fill('sk-ant-secret');
   await pick(settings.getByLabel('Speech model', { exact: true }), 'base');
   await pick(settings.getByLabel('Spoken language'), { label: 'German' });
+  await settings.getByLabel('Your words').fill('pve01, nas');
+  await settings.getByTestId('ai-dictation-voice-filters').getByRole('switch').click();
   await settings.getByRole('button', { name: 'Save AI settings and test' }).click();
   await expect(settings.getByText('Connected — using claude-opus-5-5.')).toBeVisible();
   await expect(settings.getByLabel('Claude API key', { exact: true })).toHaveValue('');
@@ -446,7 +449,7 @@ test('Settings → AI: the key is saved and tested, never shown again', async ({
       provider: 'anthropic',
       replyToResult: true,
       autoApprove: 'off',
-      dictation: { engine: 'local', polish: true, model: 'base', language: 'de' },
+      dictation: { engine: 'local', polish: true, model: 'base', language: 'de', vocabulary: 'pve01, nas', voiceFilters: true },
       anthropic: { key: 'sk-ant-secret', keyRef: '', model: '' },
       openai: { keyRef: '', model: '' },
       'claude-cli': { model: '', path: '' },
@@ -611,8 +614,8 @@ test.describe('dictation', () => {
       class FakeWhisper extends EventTarget {
         onmessage: ((e: MessageEvent) => void) | null = null;
         onerror: ((e: ErrorEvent) => void) | null = null;
-        postMessage(msg: { type: string; id?: number; model: string; language?: string; audio?: Float32Array }): void {
-          requests.push({ type: msg.type, model: msg.model, language: msg.language, samples: msg.audio?.length });
+        postMessage(msg: { type: string; id?: number; model: string; language?: string; prompt?: string; audio?: Float32Array }): void {
+          requests.push({ type: msg.type, model: msg.model, language: msg.language, prompt: msg.prompt, samples: msg.audio?.length });
           const reply = (data: unknown): void => void setTimeout(() => this.onmessage?.(new MessageEvent('message', { data })), 10);
           if (msg.type === 'load') {
             reply({ type: 'loading', model: msg.model, progress: 50, loaded: 1, total: 2 });
@@ -661,13 +664,15 @@ test.describe('dictation', () => {
 
     await expect(box).toHaveValue('nginx kaputt. Starte nginx neu.');
     await expect(panel.getByTestId('ai-dictate')).toBeVisible();
-    const requests = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)) as { type: string; model: string; samples?: number }[];
+    const requests = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)) as { type: string; model: string; prompt?: string; samples?: number }[];
     expect(requests.map((r) => [r.type, r.model])).toEqual([
       ['load', 'small'],
       ['transcribe', 'small']
     ]);
-    // About 1.2 s at 16 kHz.
+    // About 1.2 s at 16 kHz (the test microphone's tone fills it, so nothing is trimmed).
     expect(requests[1].samples).toBeGreaterThan(12_000);
+    // Whisper is told the words to expect: the user's first, the built-in ones, the host.
+    expect(requests[1].prompt).toMatch(/^pve01, Zigbee2MQTT, SSH, .*Proxmox.*, web-1\.$/);
     // Nothing is sent by itself.
     expect(await page.evaluate(() => (window as unknown as Win).__aiSends)).toEqual([]);
   });
@@ -717,9 +722,10 @@ test.describe('dictation', () => {
     await expect(box).toHaveValue('Prüf die Logdatei von NGX.');
     await expect(box).toHaveValue('Prüf die Logdatei von nginx.');
     await expect(panel.getByTestId('ai-dictate')).toBeVisible();
-    const polished = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__polished)) as { text: string; context: string };
+    const polished = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__polished)) as { text: string; context: string; terms: string[] };
     expect(polished.text).toBe('Prüf die Logdatei von NGX.');
     expect(polished.context).toContain('Host: web-1');
+    expect(polished.terms.slice(0, 3)).toEqual(['pve01', 'Zigbee2MQTT', 'SSH']);
   });
 
   test('discarding a live recording puts the message box back as it was', async ({ page }) => {
@@ -745,10 +751,12 @@ test.describe('dictation', () => {
     await page.waitForTimeout(1000);
     await panel.getByRole('button', { name: 'Stop dictating and insert the text' }).click();
     await expect(panel.getByPlaceholder('Describe the problem…')).toHaveValue('Prüf mal den Proxmox-Server.');
-    const sent = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__transcribed)) as { bytes: number; mimeType: string; language: string };
+    const sent = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__transcribed)) as { bytes: number; mimeType: string; language: string; keywords: string[] };
     expect(sent.bytes).toBeGreaterThan(1000);
     expect(sent.mimeType).toContain('audio/');
     expect(sent.language).toBe('');
+    expect(sent.keywords).toContain('pve01');
+    expect(sent.keywords).toContain('Proxmox');
     // Whisper is not even loaded.
     expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)).toEqual([]);
   });
@@ -765,6 +773,27 @@ test.describe('dictation', () => {
     await expect(model).toContainText('Downloaded — dictation works offline.');
     const requests = (await settings.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)) as { type: string; model: string }[];
     expect(requests.map((r) => [r.type, r.model])).toEqual([['load', 'small']]);
+  });
+
+  test('the Automatic model is small on a computer without a fitting graphics card', async ({ page }) => {
+    await fakeWhisper(page);
+    await page.context().addInitScript(() => {
+      // No WebGPU, as on a computer whose graphics card Electron can't use.
+      Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true });
+    });
+    await boot(page, { dictationModel: 'auto' });
+    await page.getByRole('button', { name: 'Open the AI helper' }).click();
+    const panel = page.getByTestId('ai-panel');
+    await panel.getByTestId('ai-dictate').click();
+    await expect(panel.getByTestId('ai-dictation-recording')).toBeVisible();
+    await page.waitForTimeout(700);
+    await panel.getByRole('button', { name: 'Stop dictating and insert the text' }).click();
+    await expect(panel.getByTestId('ai-dictate')).toBeVisible();
+    const requests = (await page.evaluate(() => (window as unknown as Record<string, unknown>).__whisper)) as { type: string; model: string }[];
+    expect(requests.map((r) => [r.type, r.model])).toEqual([
+      ['load', 'small'],
+      ['transcribe', 'small']
+    ]);
   });
 
   test('Escape discards a recording', async ({ page }) => {

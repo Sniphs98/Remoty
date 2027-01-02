@@ -3,7 +3,9 @@
 // the model loads once and stays loaded for the next recording.
 
 import type { AiDictationModelDto } from '$lib/bindings';
-import { MODEL_REPO, type WorkerRequest, type WorkerResponse } from './protocol';
+import { prepareForWhisper } from './audio';
+import { MODEL_REPO, type WhisperModel, type WorkerRequest, type WorkerResponse } from './protocol';
+import { echoesPrompt } from './text';
 
 const SAMPLE_RATE = 16_000;
 
@@ -13,9 +15,9 @@ let worker: Worker | null = null;
 let nextId = 1;
 const waiting = new Map<number, { resolve: (text: string) => void; reject: (err: Error) => void }>();
 const progressListeners = new Set<(p: LoadProgress | null) => void>();
-const loads = new Map<AiDictationModelDto, { resolve: () => void; reject: (err: Error) => void }[]>();
+const loads = new Map<WhisperModel, { resolve: () => void; reject: (err: Error) => void }[]>();
 
-function settleLoads(model: AiDictationModelDto | undefined, err?: Error): void {
+function settleLoads(model: WhisperModel | undefined, err?: Error): void {
   for (const [m, list] of loads) {
     if (model && m !== model) continue;
     for (const l of list) (err ? l.reject(err) : l.resolve());
@@ -64,7 +66,7 @@ export function onModelProgress(listener: (p: LoadProgress | null) => void): () 
 
 /** Loads the model (downloading it the first time): ahead of a recording while the user
  *  is still speaking, or from Settings. Resolves once it is ready. */
-export function preloadModel(model: AiDictationModelDto): Promise<void> {
+export function preloadModel(model: WhisperModel): Promise<void> {
   return new Promise((resolve, reject) => {
     loads.set(model, [...(loads.get(model) ?? []), { resolve, reject }]);
     getWorker().postMessage({ type: 'load', model } satisfies WorkerRequest);
@@ -73,7 +75,7 @@ export function preloadModel(model: AiDictationModelDto): Promise<void> {
 
 /** Whether the model's files are already in the browser cache (Transformers.js keeps
  *  them under `transformers-cache`). */
-export async function isModelCached(model: AiDictationModelDto): Promise<boolean> {
+export async function isModelCached(model: WhisperModel): Promise<boolean> {
   try {
     if (!('caches' in globalThis)) return false;
     const cache = await caches.open('transformers-cache');
@@ -84,12 +86,36 @@ export async function isModelCached(model: AiDictationModelDto): Promise<boolean
   }
 }
 
-export function transcribe(audio: Float32Array, model: AiDictationModelDto, language: string): Promise<string> {
+let gpuModel: Promise<WhisperModel> | null = null;
+
+/** The model `auto` stands for on this computer: large-v3-turbo where WebGPU has half
+ *  precision (the turbo encoder then runs on the graphics card in about a second), else
+ *  small, which WebAssembly still runs quickly. */
+export function resolveModel(model: AiDictationModelDto): Promise<WhisperModel> {
+  if (model !== 'auto') return Promise.resolve(model);
+  gpuModel ??= (async (): Promise<WhisperModel> => {
+    const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<{ features: Set<string> } | null> } }).gpu;
+    try {
+      const adapter = await gpu?.requestAdapter();
+      return adapter?.features.has('shader-f16') ? 'turbo' : 'small';
+    } catch {
+      return 'small';
+    }
+  })();
+  return gpuModel;
+}
+
+/** Speech to text with Whisper. The audio is trimmed and levelled first (`audio.ts`);
+ *  `prompt` lists the words to expect (`whisperPrompt`). */
+export async function transcribe(audio: Float32Array, model: WhisperModel, language: string, prompt = ''): Promise<string> {
+  const prepared = prepareForWhisper(audio);
+  const samples = prepared === audio ? audio.slice() : prepared;
   const id = nextId++;
-  return new Promise((resolve, reject) => {
+  const text = await new Promise<string>((resolve, reject) => {
     waiting.set(id, { resolve, reject });
-    getWorker().postMessage({ type: 'transcribe', id, model, language, audio } satisfies WorkerRequest, [audio.buffer]);
+    getWorker().postMessage({ type: 'transcribe', id, model, language, prompt, audio: samples } satisfies WorkerRequest, [samples.buffer]);
   });
+  return prompt && echoesPrompt(text, prompt) ? '' : text;
 }
 
 // Forwards the microphone's samples, 128 at a time, from the audio thread.
@@ -113,10 +139,15 @@ export class Recording {
     private context: AudioContext
   ) {}
 
-  static async start(): Promise<Recording> {
+  /** `voiceFilters`: the browser's call filters (echo cancellation, noise suppression,
+   *  automatic gain). Off, the recognizer hears the microphone as it is; the filters are
+   *  made for calls and can clip syllables or pump the level. */
+  static async start({ voiceFilters = false }: { voiceFilters?: boolean } = {}): Promise<Recording> {
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: voiceFilters, noiseSuppression: voiceFilters, autoGainControl: voiceFilters }
+      });
     } catch (err) {
       const name = err instanceof DOMException ? err.name : '';
       if (name === 'NotAllowedError' || name === 'SecurityError') {

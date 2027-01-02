@@ -2,10 +2,10 @@
 // the app, so a loaded model stays loaded for the next recording.
 
 import type { TinyAsrRequest, TinyAsrResponse } from './tinyasrProtocol';
+import { TECH_TERMS } from './text';
 
 /** Server and tool names a terminal user says; TinyASR leans towards them. */
-export const TINYASR_CONTEXT =
-  'Linux Server SSH Proxmox LXC Container VM Home Assistant Docker Compose Kubernetes kubectl nginx Apache systemd systemctl journalctl sudo apt RAM CPU ZFS NFS DNS Cron Bash zsh Git PostgreSQL MySQL Redis';
+export const TINYASR_CONTEXT = ['Linux', 'Server', 'Container', ...TECH_TERMS].join(' ');
 
 export type Live = { committed: string; partial: string };
 
@@ -92,11 +92,12 @@ export async function isTinyAsrCached(): Promise<boolean> {
 /** A live recognition: push audio as it comes, get the text so far through `onLive`,
  *  and the final text from `finish`. */
 export class TinyAsrSession {
-  /** `context`: what the chat is about; its rarer words get a boost too. */
-  constructor(lang: string, context: string, onLive: (live: Live) => void, onError: (message: string) => void) {
+  /** `context`: what the chat is about; its rarer words get a boost too. `vocabulary`:
+   *  the user's own words, ahead of the built-in ones. */
+  constructor(lang: string, context: string, vocabulary: string[], onLive: (live: Live) => void, onError: (message: string) => void) {
     liveListener = onLive;
     errorListener = onError;
-    send({ type: 'start', lang, context: `${TINYASR_CONTEXT} ${context.slice(-1500)}`.trim() });
+    send({ type: 'start', lang, context: [vocabulary.join(' '), TINYASR_CONTEXT, context.slice(-1500)].filter(Boolean).join(' ') });
   }
 
   push(pcm: Float32Array): void {

@@ -120,17 +120,30 @@ sie. Der erkannte Text landet an der Cursorposition — gesendet wird nichts von
 - Das Modell wird beim ersten Diktat einmal von Hugging Face geladen (Fortschritt im Panel) — oder vorab mit *Download now* in den Einstellungen — und danach im
   Browser-Cache gehalten; später geht es offline. Chromiums eigene Web Speech API geht in Electron nicht (sie braucht
   Googles Server-Schlüssel).
-- *Settings → AI → Dictation*: **Modell** `tiny` (~40 MB), `base` (~80 MB) oder `small` (~250 MB, Standard, gut für
-  Deutsch) oder `turbo` (Whisper large-v3-turbo, ~1,6 GB auf der GPU: Encoder fp16, Decoder q4; ohne GPU 8-bit, ~1,1 GB und
-  langsam — am genauesten) und **Sprache** (leer = Systemsprache; Transformers.js erkennt die Sprache nicht selbst und würde sonst alles ins Englische übersetzen). In `ai.toml`:
+- *Settings → AI → Dictation*: **Modell** `auto` (Standard: `turbo`, wenn WebGPU mit fp16 da ist, sonst `small`),
+  `tiny` (~40 MB), `base` (~80 MB), `small` (~250 MB) oder `turbo` (Whisper large-v3-turbo, ~1,6 GB auf der GPU: Encoder
+  fp16, Decoder q4; ohne GPU 8-bit, ~1,1 GB und langsam — am genauesten) oder `turbo-de` (dasselbe, von primeline auf
+  Deutsch nachtrainiert, `onnx-community/whisper-large-v3-turbo-german-ONNX`) und **Sprache** (leer = Systemsprache; Transformers.js erkennt die Sprache nicht selbst und würde sonst alles ins Englische übersetzen). In `ai.toml`:
 
   ```toml
   [dictation]
   engine = "local"  # oder "tinyasr", "openai"
-  model = "small"
+  model = "auto"
   language = "de"   # leer = Systemsprache
   polish = true     # Chat-AI räumt den Text auf
+  vocabulary = "pve01\nHome Assistant"  # eigene Wörter, Zeile oder Komma
+  voiceFilters = false  # Call-Filter des Mikrofons
   ```
+- **Audio-Pipeline:** Das Mikrofon läuft standardmäßig **ohne** die Call-Filter des Browsers (Rauschunterdrückung,
+  Echo-Unterdrückung, automatische Lautstärke): die sind für Videocalls gebaut und schneiden Silben ab
+  (*Microphone call filters* schaltet sie wieder ein). Vor Whisper schneidet `dictation/audio.ts` Stille an Anfang und
+  Ende ab (Whisper erfindet bei Stille Sätze) und hebt leise Aufnahmen an (höchstens 10×).
+- **Eigene Wörter** (*Your words*, `vocabulary`): gehen zusammen mit eingebauten Begriffen (Proxmox, nginx, systemctl
+  …) an jede Erkennung — als `keywords` an OpenAI, als Kontext an TinyASR, als Whisper-Prompt (`<|startofprev|>`,
+  `dictation/whisperCore.ts`; Transformers.js kennt `prompt_ids` nicht, daher von Hand, bis 30 s Aufnahme) — und an die
+  Nachbearbeitung durch die Chat-AI. Whisper-Ergebnisse, die nur den Prompt wiederholen, gelten als Stille.
+- **Messen:** `npm run eval:dictation -- <Ordner>` rechnet die Wortfehlerrate eigener Aufnahmen für jedes Modell aus,
+  mit demselben Code wie die App (s. [`docs/dictation-eval.md`](../dictation-eval.md)).
 - **Live beim Sprechen:** der Text erscheint schon während der Aufnahme an der Cursorposition (das Feld ist solange
   schreibgeschützt); ✓ ersetzt ihn durch das Endergebnis, Esc/✕ stellt das Feld wieder her. Die Aufnahme läuft über
   ein AudioWorklet mit 16 kHz (`Recording.onPcm`).
@@ -144,8 +157,9 @@ sie. Der erkannte Text landet an der Cursorposition — gesendet wird nichts von
     langsamer Rechner zeigt entsprechend seltener etwas), am Ende der normale Durchlauf.
   - **OpenAI:** kein Live-Text, das Ergebnis kommt beim Stoppen.
  (*Recognition → OpenAI (cloud)*, `engine = "openai"`): die Aufnahme (Opus/WebM) geht über den
-  Main-Prozess an `/v1/audio/transcriptions` (`gpt-4o-transcribe`, `core/ai/transcribe.ts`) mit dem OpenAI-API-Key aus
-  *Settings → AI*; der Key bleibt im Main-Prozess. Ein Vokabel-Hinweis (Proxmox, kubectl, nginx …) geht als `prompt` mit.
+  Main-Prozess an `/v1/audio/transcriptions` (`gpt-transcribe`, `core/ai/transcribe.ts`; `gpt-4o-transcribe` schaltet
+  OpenAI am 26.02.2027 ab) mit dem OpenAI-API-Key aus *Settings → AI*; der Key bleibt im Main-Prozess. Die Begriffe gehen
+  als `keywords` mit, der Chatverlauf als `prompt`, die Sprache als `languages`.
   Versteht deutlich besser als Whisper lokal, kostet aber pro Minute und die Stimme verlässt den Rechner. Funktioniert
   unabhängig davon, welche AI im Chat antwortet.
 - macOS fragt beim ersten Mal nach dem Mikrofon (`NSMicrophoneUsageDescription` in `electron-builder.yml`).

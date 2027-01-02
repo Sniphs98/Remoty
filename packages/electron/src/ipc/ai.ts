@@ -9,7 +9,7 @@ import { claudeCliBackend, claudeCliStatus } from '../core/ai/claudeCli.js';
 import type { CliStatus } from '../core/ai/cliProcess.js';
 import { codexCliBackend, codexCliStatus } from '../core/ai/codexCli.js';
 import { polishDictation } from '../core/ai/polish.js';
-import { transcribeWithOpenAi } from '../core/ai/transcribe.js';
+import { cleanKeywords, transcribeWithOpenAi } from '../core/ai/transcribe.js';
 import { AiEngine, entryView, errorMessage, problemView, type EngineEvent, type EntryView, type ProblemView } from '../core/ai/engine.js';
 import { openaiBackend } from '../core/ai/openai.js';
 import { AiStore } from '../core/ai/store.js';
@@ -238,14 +238,14 @@ export function registerAiIpc(ipcMain: IpcMain, state: GuiState): void {
   // key stays in this process.
   ipcMain.handle(
     'ai_transcribe',
-    handle(async (audio: Uint8Array, mimeType: string, language: string, context?: string) => {
+    handle(async (audio: Uint8Array, mimeType: string, language: string, context?: string, keywords?: string[]) => {
       if (!(audio instanceof Uint8Array)) throw new Error('no recording');
       const settings = await loadAiSettings();
       const key = await resolveAiKey(settings, 'openai').catch(() => {
         throw new Error('dictation with OpenAI needs an OpenAI API key — add one in Settings → AI');
       });
       try {
-        return await transcribeWithOpenAi(key, audio, String(mimeType ?? ''), typeof language === 'string' ? language : '', typeof context === 'string' ? context : '');
+        return await transcribeWithOpenAi(key, audio, String(mimeType ?? ''), typeof language === 'string' ? language : '', typeof context === 'string' ? context : '', cleanKeywords(keywords));
       } catch (err) {
         throw new Error(errorMessage(err));
       }
@@ -257,7 +257,7 @@ export function registerAiIpc(ipcMain: IpcMain, state: GuiState): void {
   let polishing: AbortController | undefined;
   ipcMain.handle(
     'ai_polish_dictation',
-    handle(async (text: string, context: string) => {
+    handle(async (text: string, context: string, terms?: string[]) => {
       if (typeof text !== 'string' || !text.trim()) return '';
       polishing?.abort();
       const controller = new AbortController();
@@ -271,7 +271,8 @@ export function registerAiIpc(ipcMain: IpcMain, state: GuiState): void {
           BACKENDS[id],
           { apiKey, model: modelFor(settings, id), signal: controller.signal, ...(settings[id].path ? { cliPath: settings[id].path } : {}) },
           text,
-          typeof context === 'string' ? context : ''
+          typeof context === 'string' ? context : '',
+          cleanKeywords(terms)
         );
       } catch (err) {
         throw new Error(errorMessage(err));

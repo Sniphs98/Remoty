@@ -16,6 +16,7 @@
     "package": "npm run build && electron-builder",
     "package:dir": "npm run build && electron-builder --dir",
     "bench:terminal-latency": "node scripts/terminal-latency.mjs",
+    "eval:dictation": "npm run eval:dictation --workspace packages/ui --",
     "postinstall": "patch-package --error-on-fail"
   },
   "devDependencies": {
